@@ -1,0 +1,105 @@
+id: en-logic-depth
+name: "Metro fares: multi-hop reasoning"
+description: >-
+  Closed-world metro network. Cases ramp from a single segment to
+  route-comparison and a no-route trap. Measures deduction depth, not
+  memorization.
+category: english/logic
+tags: [english, reasoning, anti-contamination, gradient]
+runner: ollama
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 900
+  keep_alive: 10m
+cases:
+  - id: one-segment
+    weight: 1
+    prompt: |
+      Metro lines (trains run both directions):
+        Red:   Alden — Brix — Corv — Dunn
+        Blue:  Corv — Elm — Fex
+        Green: Brix — Gul — Fex
+      Fare: 2 crowns per segment travelled, plus 1 crown each time you
+      switch to a different line.
+
+      What is the cheapest fare from Alden to Brix?
+      IMPORTANT: answer with ONLY the number of crowns on the last line.
+      If no route exists, answer "no route".
+    grader: {kind: numeric, expected: 2}
+
+  - id: one-transfer
+    weight: 1
+    prompt: |
+      Metro lines (trains run both directions):
+        Red:   Alden — Brix — Corv — Dunn
+        Blue:  Corv — Elm — Fex
+        Green: Brix — Gul — Fex
+      Fare: 2 crowns per segment travelled, plus 1 crown each time you
+      switch to a different line.
+
+      What is the cheapest fare from Alden to Elm?
+      IMPORTANT: answer with ONLY the number of crowns on the last line.
+      If no route exists, answer "no route".
+    grader: {kind: numeric, expected: 7}
+
+  - id: pick-cheaper-route
+    weight: 1.5
+    prompt: |
+      Metro lines (trains run both directions):
+        Red:   Alden — Brix — Corv — Dunn
+        Blue:  Corv — Elm — Fex
+        Green: Brix — Gul — Fex
+      Fare: 2 crowns per segment travelled, plus 1 crown each time you
+      switch to a different line.
+
+      What is the cheapest fare from Brix to Fex? Compare all routes.
+      IMPORTANT: answer with ONLY the number of crowns on the last line.
+      If no route exists, answer "no route".
+    grader: {kind: numeric, expected: 4}
+
+  - id: two-route-compare
+    weight: 1.5
+    prompt: |
+      Metro lines (trains run both directions):
+        Red:   Alden — Brix — Corv — Dunn
+        Blue:  Corv — Elm — Fex
+        Green: Brix — Gul — Fex
+      Fare: 2 crowns per segment travelled, plus 1 crown each time you
+      switch to a different line.
+
+      What is the cheapest fare from Fex to Alden? Compare all routes.
+      IMPORTANT: answer with ONLY the number of crowns on the last line.
+      If no route exists, answer "no route".
+    grader: {kind: numeric, expected: 7}
+
+  - id: looks-far-but-close
+    weight: 1.5
+    prompt: |
+      Metro lines (trains run both directions):
+        Red:   Alden — Brix — Corv — Dunn
+        Blue:  Corv — Elm — Fex
+        Green: Brix — Gul — Fex
+      Fare: 2 crowns per segment travelled, plus 1 crown each time you
+      switch to a different line.
+
+      What is the cheapest fare from Dunn to Elm?
+      IMPORTANT: answer with ONLY the number of crowns on the last line.
+      If no route exists, answer "no route".
+    grader: {kind: numeric, expected: 5}
+
+  - id: ghost-station
+    weight: 2
+    prompt: |
+      Metro lines (trains run both directions):
+        Red:   Alden — Brix — Corv — Dunn
+        Blue:  Corv — Elm — Fex
+        Green: Brix — Gul — Fex
+      Fare: 2 crowns per segment travelled, plus 1 crown each time you
+      switch to a different line.
+
+      What is the cheapest fare from Alden to Hale?
+      IMPORTANT: answer with ONLY the number of crowns on the last line.
+      If no route exists, answer "no route".
+    grader: {kind: last_line, pattern: "(no route|unreachable|impossible|cannot|can't|does not exist|no such)"}

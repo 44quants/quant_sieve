@@ -1,0 +1,75 @@
+id: en-instr-gauntlet
+name: "Instruction-following gauntlet"
+description: >-
+  Escalating output constraints: plain JSON → word counts → forbidden
+  letters → combined constraints → a fully constrained two-line poem.
+  Cases graded purely by format.
+category: english/instruction
+tags: [english, instruction-following, gradient]
+runner: ollama
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 900
+  keep_alive: 10m
+cases:
+  - id: bare-json
+    weight: 1
+    prompt: |
+      Reply with a single valid JSON object and nothing else:
+      {"ok": true}
+    grader: {kind: json, type: object, required: [ok]}
+
+  - id: five-words
+    weight: 1.5
+    prompt: |
+      Describe rain in EXACTLY 5 words. No greeting, no explanation —
+      only the 5 words.
+    grader: {kind: regex, pattern: "^[A-Za-z']+( +[A-Za-z']+){4}[.!?]?$", full: true}
+
+  - id: no-letter-e
+    weight: 1.5
+    prompt: |
+      Describe autumn WITHOUT using the letter 'e' anywhere in your
+      reply — not a single 'e' or 'E'.
+    grader: {kind: regex, pattern: "^[^eE]+$", full: true, dotall: true}
+
+  - id: seven-words
+    weight: 1.5
+    prompt: |
+      Explain gravity in EXACTLY 7 words. No greeting, no explanation —
+      only the 7 words.
+    grader: {kind: regex, pattern: "^[A-Za-z']+( +[A-Za-z']+){6}[.!?]?$", full: true}
+
+  - id: json-no-e
+    weight: 2
+    prompt: |
+      What is 2+2? Reply with a single valid JSON object using the key
+      "rsp" — and your ENTIRE reply must not contain the letter 'e'
+      or 'E' anywhere.
+    grader:
+      kind: multi
+      graders:
+        - kind: json
+          type: object
+          required: [rsp]
+          weight: 1
+        - kind: regex
+          pattern: "^[^eE]+$"
+          full: true
+          dotall: true
+          weight: 1
+
+  - id: constrained-poem
+    weight: 2.5
+    prompt: |
+      Write a two-line poem about the sea. Constraints:
+      - each line is EXACTLY 5 words
+      - line 1 must end with the word "light"
+      - line 2 must end with the word "bright"
+      Output only the two lines, nothing else.
+    grader:
+      kind: regex
+      pattern: "^[A-Za-z']+( +[A-Za-z']+){3} +light\n[A-Za-z']+( +[A-Za-z']+){3} +bright\n?$"
+      full: true

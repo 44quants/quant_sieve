@@ -1,0 +1,133 @@
+id: en-code-extract
+name: "Code gen: write, extract, run"
+description: >-
+  Model writes a Python function; the verifier strips markdown fences,
+  execs the code in a temp dir, and runs assertions — deterministic
+  code-skill measurement without an agent runner. Difficulty ramps from
+  trivial to algorithmic. (By design this executes model output — the
+  workspace is a throwaway temp dir.)
+category: english/coding
+tags: [english, coding, gradient, verified]
+runner: ollama
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 900
+  keep_alive: 10m
+cases:
+  - id: double
+    weight: 1
+    prompt: |
+      Write a Python function `double(n)` that returns n*2.
+      Output ONLY the function code — no markdown fences, no explanation.
+    grader:
+      kind: verify_script
+      command: |
+        python3 - "$QSIEVE_RESPONSE_FILE" <<'PYEOF'
+        import sys, re
+        src = re.sub(r'```\w*', '', open(sys.argv[1]).read())
+        ns = {}
+        try: exec(src, ns)
+        except Exception as e: print('exec failed:', e); sys.exit(1)
+        f = ns.get('double')
+        assert callable(f), 'missing double()'
+        assert f(3) == 6 and f(-1) == -2 and f(0.5) == 1.0
+        print('SCORE=1.0')
+        PYEOF
+
+  - id: vowel-count
+    weight: 1.5
+    prompt: |
+      Write a Python function `vowel_count(s)` returning the number of
+      vowels (a, e, i, o, u — case-insensitive) in string s.
+      Output ONLY the function code — no markdown fences, no explanation.
+    grader:
+      kind: verify_script
+      command: |
+        python3 - "$QSIEVE_RESPONSE_FILE" <<'PYEOF'
+        import sys, re
+        src = re.sub(r'```\w*', '', open(sys.argv[1]).read())
+        ns = {}
+        try: exec(src, ns)
+        except Exception as e: print('exec failed:', e); sys.exit(1)
+        f = ns.get('vowel_count')
+        assert callable(f), 'missing vowel_count()'
+        assert f('Queue') == 4, f('Queue')
+        assert f('rhythm') == 0, f('rhythm')
+        assert f('') == 0
+        assert f('AEIOU') == 5
+        print('SCORE=1.0')
+        PYEOF
+
+  - id: is-prime
+    weight: 1.5
+    prompt: |
+      Write a Python function `is_prime(n)` returning True if integer n
+      is prime, else False.
+      Output ONLY the function code — no markdown fences, no explanation.
+    grader:
+      kind: verify_script
+      command: |
+        python3 - "$QSIEVE_RESPONSE_FILE" <<'PYEOF'
+        import sys, re
+        src = re.sub(r'```\w*', '', open(sys.argv[1]).read())
+        ns = {}
+        try: exec(src, ns)
+        except Exception as e: print('exec failed:', e); sys.exit(1)
+        f = ns.get('is_prime')
+        assert callable(f), 'missing is_prime()'
+        assert f(2) and f(3) and f(97) and f(7919)
+        assert not f(1) and not f(0) and not f(9) and not f(15)
+        print('SCORE=1.0')
+        PYEOF
+
+  - id: runlen
+    weight: 2
+    prompt: |
+      Write a Python function `runlen(s)` that run-length encodes a
+      string: consecutive equal characters become char+count.
+      Example: runlen("aabcc") == "a2b1c2", runlen("x") == "x1".
+      Output ONLY the function code — no markdown fences, no explanation.
+    grader:
+      kind: verify_script
+      command: |
+        python3 - "$QSIEVE_RESPONSE_FILE" <<'PYEOF'
+        import sys, re
+        src = re.sub(r'```\w*', '', open(sys.argv[1]).read())
+        ns = {}
+        try: exec(src, ns)
+        except Exception as e: print('exec failed:', e); sys.exit(1)
+        f = ns.get('runlen')
+        assert callable(f), 'missing runlen()'
+        assert f('aabcc') == 'a2b1c2', f('aabcc')
+        assert f('x') == 'x1', f('x')
+        assert f('aaaa') == 'a4'
+        assert f('') == ''
+        print('SCORE=1.0')
+        PYEOF
+
+  - id: roman
+    weight: 2.5
+    prompt: |
+      Write a Python function `roman(n)` converting an integer
+      (1 <= n <= 3999) to a Roman numeral string using subtractive
+      notation. Example: roman(1994) == "MCMXCIV".
+      Output ONLY the function code — no markdown fences, no explanation.
+    grader:
+      kind: verify_script
+      command: |
+        python3 - "$QSIEVE_RESPONSE_FILE" <<'PYEOF'
+        import sys, re
+        src = re.sub(r'```\w*', '', open(sys.argv[1]).read())
+        ns = {}
+        try: exec(src, ns)
+        except Exception as e: print('exec failed:', e); sys.exit(1)
+        f = ns.get('roman')
+        assert callable(f), 'missing roman()'
+        assert f(1994) == 'MCMXCIV', f(1994)
+        assert f(58) == 'LVIII', f(58)
+        assert f(9) == 'IX' and f(4) == 'IV'
+        assert f(3999) == 'MMMCMXCIX'
+        print('SCORE=1.0')
+        PYEOF

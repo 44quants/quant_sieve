@@ -21,7 +21,9 @@ from typing import Any
 
 from ..spec import GraderSpec, safe_eval_expr
 
-_NUM_RE = re.compile(r"-?\d[\d\s]*(?:[.,]\d+)?")
+# numbers: integers/decimals, optional thousand separators ("1 000", "1,000").
+# `\s` must NOT appear inside — it would merge "2\n\n2" into one bad token.
+_NUM_RE = re.compile(r"-?\d{1,3}(?:[ ,]\d{3})+(?:[.,]\d+)?|-?\d+(?:[.,]\d+)?")
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
 _JSON_ARR_RE = re.compile(r"\[.*\]", re.DOTALL)
 
