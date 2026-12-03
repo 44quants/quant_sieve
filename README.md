@@ -122,7 +122,8 @@ cases:
 
 | kind | options | notes |
 |---|---|---|
-| `exact` | `expected`, `ignore_case`, `normalize_ws` | full-response match |
+| `exact` | `expected`, `ignore_case`, `normalize_ws` | whole response must equal `expected` — strict format test |
+| `last_line` | `expected` or `pattern`, `ignore_case` | last non-empty line must match — tolerates reasoning above |
 | `contains` | `terms`, `forbidden`, `require_all` | fraction of terms found |
 | `regex` | `pattern`, `full`, `ignore_case` | search or fullmatch |
 | `json` | `type`, `required`, `fields` | extracts first JSON from response |

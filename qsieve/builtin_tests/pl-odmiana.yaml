@@ -18,35 +18,35 @@ cases:
       Odmień wyrażenie „zielona trawa" w dopełniaczu (kogo? czego?).
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
-      kind: exact
+      kind: last_line
       expected: zielonej trawy
   - id: narzednik-student
     prompt: |
       Odmień wyrażenie „młody student" w narzędniku (z kim? z czym?).
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
-      kind: exact
-      expected: młodym studentem
+      kind: last_line
+      pattern: "(z )?młodym studentem"
   - id: celownik-dom
     prompt: |
       Odmień wyrażenie „stary dom" w celowniku (komu? czemu?).
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
-      kind: exact
+      kind: last_line
       expected: staremu domowi
   - id: miejscownik-gora
     prompt: |
       Odmień wyrażenie „wysoka góra" w miejscowniku (o kim? o czym?).
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
-      kind: exact
-      expected: wysokiej górze
+      kind: last_line
+      pattern: "(o )?wysokiej górze"
   - id: liczba-mnoga
     prompt: |
       Podaj liczbę mnogą wyrażenia „nowe krzesło" w mianowniku.
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza.
     grader:
-      kind: exact
+      kind: last_line
       expected: nowe krzesła
   - id: liczebnik-dwie
     prompt: |

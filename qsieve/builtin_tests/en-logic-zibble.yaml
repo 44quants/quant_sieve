@@ -26,7 +26,7 @@ cases:
       Anna shows ember. Ben shows frost. Who wins?
       Answer with exactly one word: anna, ben, or draw.
     grader:
-      kind: exact
+      kind: last_line
       expected: anna
   - id: rules-basic-2
     prompt: |
@@ -40,7 +40,7 @@ cases:
       Anna shows thorn. Ben shows frost. Who wins?
       Answer with exactly one word: anna, ben, or draw.
     grader:
-      kind: exact
+      kind: last_line
       expected: ben
   - id: inverted-round
     prompt: |
@@ -55,7 +55,7 @@ cases:
       In an inverted round, Anna shows ember and Ben shows frost. Who wins?
       Answer with exactly one word: anna, ben, or draw.
     grader:
-      kind: exact
+      kind: last_line
       expected: ben
   - id: chain-count
     prompt: |
@@ -74,7 +74,7 @@ cases:
       Round 5: Anna ember, Ben thorn.
       How many rounds did Anna win? Answer with a single number.
     grader:
-      kind: exact
+      kind: last_line
       expected: "3"
   - id: crowned-player
     prompt: |
@@ -90,5 +90,5 @@ cases:
       Who wins round 2?
       Answer with exactly one word: anna, ben, or draw.
     grader:
-      kind: exact
+      kind: last_line
       expected: anna

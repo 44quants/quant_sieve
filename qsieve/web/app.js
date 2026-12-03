@@ -201,8 +201,8 @@ async function viewDashboard() {
   catRow.append(el("th"));
   const headRow = el("tr", {},
     el("th", null, "model"),
-    el("th", null, "quant"),
-    el("th", { class: "num" }, "params"),
+    el("th", { class: "hide-sm" }, "quant"),
+    el("th", { class: "num hide-sm" }, "params"),
     colTests.map(ct => el("th", { class: "num", title: ct.id }, ct.id.replace(/^(en|pl|agentic)-/, ""))),
     el("th", { class: "num" }, "overall"));
   tbl.append(el("thead", null, catRow, headRow));
@@ -215,8 +215,8 @@ async function viewDashboard() {
       const { overall } = agg(m);
       const tr = el("tr", null,
         el("td", null, el("span", { class: "model-name" }, m.model)),
-        el("td", null, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
-        el("td", { class: "num dim" }, m.meta?.parameter_size || "?"),
+        el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
+        el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
         colTests.map(ct => {
           const cell = m.tests[ct.id];
           if (!cell) return el("td", { class: "num dim" }, "–");
@@ -229,9 +229,9 @@ async function viewDashboard() {
       tbody.append(tr);
     });
   tbl.append(tbody);
-  app.append(el("div", { class: "card", style: "padding:6px 10px" }, tbl));
+  app.append(el("div", { class: "card table-scroll" }, tbl));
   app.append(el("p", { class: "dim", style: "margin-top:10px;font-size:12px" },
-    "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means. Click a row to compare."));
+    "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means. Click a row to compare. Scroll sideways for all tests."));
 }
 
 // ---------------------------------------------------------- tests list
@@ -308,6 +308,7 @@ async function viewTestDetail(id) {
 // ---------------------------------------------------------- new test wizard
 const GRADER_FIELDS = {
   exact: [["expected", "text"], ["ignore_case", "bool", true], ["normalize_ws", "bool", true]],
+  last_line: [["expected", "text"], ["pattern", "text"], ["ignore_case", "bool", true]],
   contains: [["terms", "csv"], ["require_all", "bool", false], ["forbidden", "csv"]],
   regex: [["pattern", "text"], ["full", "bool", false], ["ignore_case", "bool", true]],
   json: [["type", "select", ["object", "array", ""]], ["required", "csv"], ["fields", "kvlines"]],
@@ -615,7 +616,7 @@ async function viewRuns() {
     tb.append(tr);
   });
   tbl.append(tb);
-  app.append(el("div", { class: "card", style: "padding:6px 10px" }, tbl));
+  app.append(el("div", { class: "card table-scroll" }, tbl));
 }
 
 // ---------------------------------------------------------- run detail (live)
@@ -797,7 +798,7 @@ async function viewReview() {
         gd.reference ? [el("h2", null, "reference answer"), el("pre", null, gd.reference)] : null),
       el("div", { class: "card", style: "margin-top:14px" },
         el("div", { class: "slider-row" }, slider, big),
-        el("div", { style: "display:flex;gap:10px" },
+        el("div", { class: "review-btns" },
           note,
           el("button", { class: "primary", style: "white-space:nowrap", onclick: () => submit() }, "save & next"),
           el("button", { onclick: () => show(idx - 1) }, "← prev"),
@@ -872,7 +873,7 @@ async function viewCompare() {
         })));
     });
     tbl.append(tb);
-    tblBox.append(el("div", { class: "card", style: "padding:6px 10px" }, tbl));
+    tblBox.append(el("div", { class: "card table-scroll" }, tbl));
   }
   Object.values(cbs).forEach(cb => cb.addEventListener("change", renderTable));
   renderTable();

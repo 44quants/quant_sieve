@@ -111,6 +111,35 @@ def _g_exact(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
     return GradeResult(score=1.0 if ok else 0.0, detail={"expected": expected, "match": ok})
 
 
+_ANSWER_PREFIX_RE = re.compile(r"^(answer|odpowiedź|wynik)\s*[:.\-–]\s*", re.IGNORECASE)
+
+
+def _last_significant_line(response: str) -> str:
+    lines = [l.strip() for l in response.strip().splitlines() if l.strip()]
+    if not lines:
+        return ""
+    last = lines[-1].strip().strip('`').strip()
+    last = _ANSWER_PREFIX_RE.sub("", last)
+    return last.strip().rstrip(".!?,;:»”’'\"").strip()
+
+
+def _g_last_line(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    """Grade the last non-empty line — models may reason first, but the
+    final line must be the answer (word or regex pattern)."""
+    o = g.options
+    got = _last_significant_line(response)
+    if "pattern" in o:
+        flags = re.IGNORECASE if o.get("ignore_case", True) else 0
+        ok = bool(re.fullmatch(str(o["pattern"]), got, flags))
+        return GradeResult(score=1.0 if ok else 0.0,
+                           detail={"expected_pattern": o["pattern"], "last_line": got, "match": ok})
+    ic, st, nw = bool(o.get("ignore_case", True)), True, bool(o.get("normalize_ws", True))
+    expected = str(o.get("expected", ""))
+    ok = _norm(got, ic, st, nw) == _norm(expected, ic, st, nw)
+    return GradeResult(score=1.0 if ok else 0.0,
+                       detail={"expected": expected, "last_line": got, "match": ok})
+
+
 def _g_contains(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
     o = g.options
     terms = [str(t) for t in o.get("terms", [])]
@@ -253,6 +282,7 @@ def _g_multi(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
 
 _GRADERS = {
     "exact": _g_exact,
+    "last_line": _g_last_line,
     "contains": _g_contains,
     "regex": _g_regex,
     "json": _g_json,

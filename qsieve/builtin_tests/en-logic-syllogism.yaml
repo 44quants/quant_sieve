@@ -22,7 +22,7 @@ cases:
       Conclusion: All wexels are plibbs.
       Answer with exactly one word: valid or invalid.
     grader:
-      kind: exact
+      kind: last_line
       expected: valid
   - id: believable-invalid
     prompt: |
@@ -32,7 +32,7 @@ cases:
       Conclusion: Some cats are dogs.
       Answer with exactly one word: valid or invalid.
     grader:
-      kind: exact
+      kind: last_line
       expected: invalid
   - id: valid-unbelievable
     prompt: |
@@ -42,7 +42,7 @@ cases:
       Conclusion: All fish have wheels.
       Answer with exactly one word: valid or invalid.
     grader:
-      kind: exact
+      kind: last_line
       expected: valid
   - id: particular-negative
     prompt: |
@@ -52,7 +52,7 @@ cases:
       Conclusion: Some knorps are not tunts.
       Answer with exactly one word: valid or invalid.
     grader:
-      kind: exact
+      kind: last_line
       expected: valid
   - id: undistributed-middle
     prompt: |
@@ -62,7 +62,7 @@ cases:
       Conclusion: Some quorches are briffins.
       Answer with exactly one word: valid or invalid.
     grader:
-      kind: exact
+      kind: last_line
       expected: invalid
   - id: exclusivity-trap
     prompt: |
@@ -73,5 +73,5 @@ cases:
       Conclusion: No other drel is in squad Kestrel.
       Answer with exactly one word: valid or invalid.
     grader:
-      kind: exact
+      kind: last_line
       expected: invalid

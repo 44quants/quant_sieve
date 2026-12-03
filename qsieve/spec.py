@@ -28,7 +28,7 @@ from typing import Any
 
 import yaml
 
-GRADER_KINDS = {"exact", "contains", "regex", "json", "numeric", "verify_script", "manual", "multi"}
+GRADER_KINDS = {"exact", "last_line", "contains", "regex", "json", "numeric", "verify_script", "manual", "multi"}
 RUNNERS = {"ollama", "opencode"}
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-_.]{0,63}$")
 

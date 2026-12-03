@@ -18,7 +18,7 @@ cases:
       Jaka jest stolica województwa podlaskiego?
       Odpowiedz wyłącznie nazwą miasta.
     grader:
-      kind: exact
+      kind: last_line
       expected: Białystok
   - id: liczba-wojewodztw
     prompt: |
@@ -32,7 +32,7 @@ cases:
       Jaka jest najdłuższa rzeka w całości przepływająca przez Polskę?
       Odpowiedz wyłącznie nazwą rzeki.
     grader:
-      kind: exact
+      kind: last_line
       expected: Wisła
   - id: nfz
     prompt: |
@@ -46,10 +46,9 @@ cases:
       Województwo kujawsko-pomorskie ma dwie stolice — wymień jedną z nich.
       Odpowiedz wyłącznie nazwą miasta.
     grader:
-      kind: regex
-      pattern: "^(Bydgoszcz|Toruń)$"
+      kind: last_line
+      pattern: "(Bydgoszcz|Toruń)"
       ignore_case: false
-      full: true
   - id: gmina-podstawa
     prompt: |
       Jednym zdaniem: jaką jednostką podziału terytorialnego jest gmina
@@ -62,5 +61,5 @@ cases:
       Jaka jest stolica województwa warmińsko-mazurskiego?
       Odpowiedz wyłącznie nazwą miasta.
     grader:
-      kind: exact
+      kind: last_line
       expected: Olsztyn
