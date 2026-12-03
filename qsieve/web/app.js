@@ -193,7 +193,7 @@ async function viewDashboard() {
   };
 
   const tbl = el("table");
-  const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"));
+  const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"));
   let lastCat = null;
   colTests.forEach(ct => {
     if (ct.cat !== lastCat) { catRow.append(el("th", { colspan: cats[ct.cat].length }, ct.cat)); lastCat = ct.cat; }
@@ -203,6 +203,8 @@ async function viewDashboard() {
     el("th", null, "model"),
     el("th", { class: "hide-sm" }, "quant"),
     el("th", { class: "num hide-sm" }, "params"),
+    el("th", { class: "num hide-sm", title: "mean tokens/second (eval speed)" }, "t/s"),
+    el("th", { class: "num hide-sm", title: "mean time to first token, seconds" }, "ttft s"),
     colTests.map(ct => el("th", { class: "num", title: ct.id }, ct.id.replace(/^(en|pl|agentic)-/, ""))),
     el("th", { class: "num" }, "overall"));
   tbl.append(el("thead", null, catRow, headRow));
@@ -214,9 +216,12 @@ async function viewDashboard() {
     .forEach(m => {
       const { overall } = agg(m);
       const tr = el("tr", null,
-        el("td", null, el("span", { class: "model-name" }, m.model)),
+        el("td", null, el("span", { class: "model-name" }, m.model),
+          m.perf?.timeouts ? el("span", { class: "chip", title: `${m.perf.timeouts} timed-out case(s)` }, ` ${m.perf.timeouts}⏱`) : null),
         el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
         el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
+        el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
+        el("td", { class: "num dim hide-sm" }, m.perf?.avg_ttft_s ?? "–"),
         colTests.map(ct => {
           const cell = m.tests[ct.id];
           if (!cell) return el("td", { class: "num dim" }, "–");

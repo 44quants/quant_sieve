@@ -214,14 +214,22 @@ def leaderboard():
     tbl = Table(box=box.SIMPLE, header_style="bold")
     tbl.add_column("model")
     tbl.add_column("quant")
+    tbl.add_column("t/s", justify="right")
+    tbl.add_column("ttft s", justify="right")
     for tid in test_ids:
         tbl.add_column(tid, justify="right")
     models_map: dict[str, dict] = {}
     for r in rows:
-        m = models_map.setdefault(r["model"], {"meta": json.loads(r["model_meta_json"] or "{}"), "tests": {}})
+        m = models_map.setdefault(r["model"], {"meta": json.loads(r["model_meta_json"] or "{}"), "tests": {}, "tps": [], "ttft": []})
         m["tests"][r["test_id"]] = r
+        if r.get("avg_tps") is not None:
+            m["tps"].append(r["avg_tps"])
+        if r.get("avg_ttft") is not None:
+            m["ttft"].append(r["avg_ttft"])
     for model, data in models_map.items():
-        cells = [model, data["meta"].get("quantization_level", "?")]
+        tps = f"{sum(data['tps'])/len(data['tps']):.1f}" if data["tps"] else "–"
+        ttft = f"{sum(data['ttft'])/len(data['ttft'])/1000:.1f}" if data["ttft"] else "–"
+        cells = [model, data["meta"].get("quantization_level", "?"), tps, ttft]
         for tid in test_ids:
             r = data["tests"].get(tid)
             if r is None:

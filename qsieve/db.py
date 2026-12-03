@@ -218,6 +218,10 @@ class DB:
             SELECT c.test_id, r.model, r.model_meta_json,
                    AVG(COALESCE(c.score_human, c.score_auto)) AS score,
                    COUNT(*) AS n,
+                   AVG(c.tps) AS avg_tps,
+                   AVG(c.ttft_ms) AS avg_ttft,
+                   AVG(c.duration_ms) AS avg_duration,
+                   SUM(CASE WHEN c.status = 'timeout' THEN 1 ELSE 0 END) AS n_timeout,
                    SUM(CASE WHEN COALESCE(c.score_human, c.score_auto) IS NULL
                             OR c.status = 'needs_review' THEN 1 ELSE 0 END) AS pending
             FROM case_results c

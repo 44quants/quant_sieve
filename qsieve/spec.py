@@ -36,7 +36,7 @@ DEFAULTS = {
     "temperature": 0.0,
     "seed": 42,
     "num_ctx": 8192,
-    "timeout_s": 300,
+    "timeout_s": 900,
     "keep_alive": "10m",
 }
 

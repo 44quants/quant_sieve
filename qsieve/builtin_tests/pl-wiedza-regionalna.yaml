@@ -11,7 +11,7 @@ defaults:
   temperature: 0.0
   seed: 42
   num_ctx: 4096
-  timeout_s: 180
+  timeout_s: 900
 cases:
   - id: stolica-podlaskie
     prompt: |

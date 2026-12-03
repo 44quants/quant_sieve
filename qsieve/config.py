@@ -44,7 +44,7 @@ class Config:
     home: Path = field(default_factory=lambda: Path.home() / ".local" / "share" / APP_NAME)
     port: int = 8399
     default_num_ctx: int = 8192
-    default_timeout_s: int = 300
+    default_timeout_s: int = 900
     opencode_timeout_s: int = 900
     max_concurrent_runs: int = 1
 

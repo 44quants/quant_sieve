@@ -264,6 +264,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "model": r["model"],
                 "meta": json.loads(r.get("model_meta_json") or "{}"),
                 "tests": {},
+                "_tps": [], "_ttft": [], "_timeouts": 0, "_cases": 0,
             })
             m["tests"][r["test_id"]] = {
                 "score": round(r["score"], 2) if r["score"] is not None else None,
@@ -271,6 +272,21 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "n": r["n"],
                 "category": categories.get(r["test_id"], "?"),
             }
+            if r.get("avg_tps") is not None and r.get("n"):
+                m["_tps"].append(r["avg_tps"])
+            if r.get("avg_ttft") is not None and r.get("n"):
+                m["_ttft"].append(r["avg_ttft"])
+            m["_timeouts"] += r.get("n_timeout") or 0
+            m["_cases"] += r.get("n") or 0
+        for m in models.values():
+            m["perf"] = {
+                "avg_tps": round(sum(m["_tps"]) / len(m["_tps"]), 1) if m["_tps"] else None,
+                "avg_ttft_s": round(sum(m["_ttft"]) / len(m["_ttft"]) / 1000, 1) if m["_ttft"] else None,
+                "timeouts": m["_timeouts"],
+                "cases": m["_cases"],
+            }
+            for k in ("_tps", "_ttft", "_timeouts", "_cases"):
+                del m[k]
         return {"models": list(models.values())}
 
     # ------------------------------------------------------------ SSE

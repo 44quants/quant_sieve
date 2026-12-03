@@ -12,7 +12,7 @@ defaults:
   temperature: 0.0
   seed: 42
   num_ctx: 8192
-  timeout_s: 300
+  timeout_s: 900
 cases:
   - id: wniosek-zaswiadczenie
     prompt: |
