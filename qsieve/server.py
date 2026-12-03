@@ -63,6 +63,7 @@ class AppState:
 
 
 def _spec_summary(t: TestSpec) -> dict[str, Any]:
+    cfg = get_config()
     return {
         "id": t.id,
         "name": t.name,
@@ -73,6 +74,7 @@ def _spec_summary(t: TestSpec) -> dict[str, Any]:
         "runner": t.runner,
         "n_cases": len(t.cases),
         "path": str(t.path),
+        "user_test": cfg.user_tests_dir in t.path.parents or t.path.parent == cfg.user_tests_dir,
     }
 
 
@@ -135,6 +137,54 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         finally:
             tmp.unlink(missing_ok=True)
         return {"ok": not errors, "errors": errors}
+
+    @app.get("/api/agent-instructions")
+    def agent_instructions():
+        p = Path(__file__).parent / "agent_instructions.md"
+        return {"text": p.read_text(encoding="utf-8")}
+
+    @app.post("/api/tests/parse")
+    def parse_test(body: ValidateBody):
+        """Validate YAML AND return the normalized spec + raw doc so the
+        wizard can hydrate its form fields from agent-produced YAML."""
+        import tempfile
+
+        try:
+            doc = yaml.safe_load(body.yaml)
+        except yaml.YAMLError as e:
+            return {"ok": False, "errors": [f"YAML parse error: {e}"]}
+        if not isinstance(doc, dict):
+            return {"ok": False, "errors": ["top level must be a mapping"]}
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as f:
+            f.write(body.yaml)
+            tmp = Path(f.name)
+        try:
+            spec, errors = load_test_file(tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+        if not spec:
+            return {"ok": False, "errors": errors, "doc": doc}
+        cases = []
+        for c in spec.cases:
+            cases.append({
+                "id": c.id,
+                "prompt": c.prompt,
+                "system": c.system,
+                "params": [{"name": p.name, "type": p.type, "min": p.min, "max": p.max,
+                            "options": p.options} for p in c.params],
+                "grader": {"kind": c.grader.kind, "options": c.grader.options,
+                           "graders": [{"kind": g.kind, "options": g.options}
+                                       for g in c.grader.graders]},
+                "weight": c.weight,
+                "timeout_s": c.timeout_s,
+                "workspace": c.workspace_files,
+            })
+        return {"ok": not errors, "errors": errors, "doc": doc, "spec": {
+            "id": spec.id, "name": spec.name, "description": spec.description,
+            "version": spec.version, "category": spec.category, "tags": spec.tags,
+            "runner": spec.runner, "defaults": spec.defaults, "weight": spec.weight,
+            "cases": cases,
+        }}
 
     @app.post("/api/tests")
     def create_test(body: CreateTestBody):

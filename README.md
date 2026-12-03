@@ -85,6 +85,13 @@ qsieve serve [--port 8399]
   score (mean of category means), pending-review markers.
 - **Tests** — browse, inspect prompts/graders, **New test** wizard
   (form → live YAML preview → server-side validation → save).
+  The wizard supports **agent-assisted authoring**: a "copy agent spec"
+  button grabs the full test-authoring spec (also available as
+  `qsieve agent-prompt`) so a coding agent can generate a test; paste the
+  result or drop a `.yaml` file and **load into form** validates it and
+  hydrates the form — complex cases (`multi` graders, inline `workspace`
+  files) are kept as raw YAML. **Discard** abandons the draft; user tests
+  can be deleted from the test detail page.
 - **Launch** — pick tests and models, set seed/temperature/ctx/timeout.
 - **Runs** — live progress via SSE (responses stream into the page),
   per-case prompt/response/timing/grader detail, human score override.

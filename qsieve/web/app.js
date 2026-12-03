@@ -95,7 +95,9 @@ function yamlList(item, indent) {
     if (v === undefined) continue;
     const prefix = first ? `${pad}- ` : `${pad}  `;
     first = false;
-    if (v !== null && typeof v === "object") {
+    if (v === null) {
+      out += `${prefix}${k}: null\n`;
+    } else if (typeof v === "object") {
       if (Array.isArray(v)) {
         out += `${prefix}${k}:\n`;
         out += v.map(x => yamlList(x, indent + 4)).join("");
@@ -103,7 +105,7 @@ function yamlList(item, indent) {
         out += `${prefix}${k}:\n` + yamlMap(v, indent + 4);
       }
     } else {
-      const rendered = typeof v === "string" ? yamlStr(v, indent + 2) : v;
+      const rendered = typeof v === "string" ? yamlStr(v, indent + 2) : String(v);
       out += rendered.startsWith("|")
         ? `${prefix}${k}: |\n` + String(v).split("\n").map(l => " ".repeat(indent + 4) + l).join("\n") + "\n"
         : `${prefix}${k}: ${rendered}\n`;
@@ -280,6 +282,11 @@ async function viewTestDetail(id) {
   app.append(el("div", { class: "page-head" },
     el("h1", null, s.name, el("span", { class: "sub" }, s.id)),
     el("span", { class: "grow" }),
+    s.user_test ? el("button", { class: "danger", type: "button", onclick: async () => {
+      if (!confirm(`Delete test '${s.id}'? The YAML file will be removed.`)) return;
+      try { await api.del("/api/tests/" + encodeURIComponent(s.id)); toast("test deleted"); location.hash = "#/tests"; }
+      catch (e) { toast(e.message, "err"); }
+    } }, "delete") : null,
     el("a", { class: "btn", href: "#/launch?tests=" + s.id }, "Run this test →")));
 
   app.append(el("div", { class: "card" },
@@ -322,17 +329,59 @@ const GRADER_FIELDS = {
   manual: [["rubric", "textarea"], ["reference", "textarea"]],
 };
 
+const KNOWN_TOP = new Set(["id", "name", "description", "category", "tags", "runner", "defaults", "cases"]);
+const KNOWN_CASE = new Set(["id", "prompt", "prompt_file", "system", "params", "grader", "weight"]);
+const KNOWN_DEFAULTS = new Set(["temperature", "seed", "num_ctx", "timeout_s"]);
+
 function viewTestNew() {
   setActiveNav("tests");
   app.innerHTML = "";
   app.append(el("div", { class: "page-head" },
-    el("h1", null, "New test", el("span", { class: "sub" }, "saved to user tests directory"))));
+    el("h1", null, "New test", el("span", { class: "sub" }, "saved to user tests directory")),
+    el("span", { class: "grow" }),
+    el("button", { class: "danger", type: "button", onclick: discard }, "discard")));
 
-  const meta = {};
   const metaInputs = {};
   const grid = el("div", { class: "wizard" });
   const left = el("div", { class: "card" });
   const right = el("div", { class: "card" });
+  let dirty = false;
+  let extraTop = {};       // unknown top-level keys (version, scoring, …) kept on round-trip
+  let extraDefaults = {};  // unknown defaults keys (keep_alive, …)
+
+  // ---- agent card: copy the authoring spec, then import what the agent returns
+  const agentCard = el("div", { class: "card agent-card" });
+  const agentPre = el("pre", { class: "mono agent-prompt" }, "loading spec…");
+  let agentText = "";
+  api.get("/api/agent-instructions")
+    .then(r => { agentText = r.text; agentPre.textContent = r.text; })
+    .catch(() => { agentPre.textContent = "(could not load agent spec)"; });
+  const fileInp = el("input", { type: "file", accept: ".yaml,.yml", style: "display:none" });
+  fileInp.addEventListener("change", () => {
+    const f = fileInp.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => { yamlTA.value = String(rd.result); loadIntoForm(); };
+    rd.readAsText(f);
+    fileInp.value = "";
+  });
+  agentCard.append(
+    el("h2", { style: "margin-top:0" }, "✦ let an agent write it"),
+    el("p", { class: "dim", style: "margin-bottom:10px" },
+      "Copy the authoring spec into your coding agent (Devin, aider, Copilot, …). It returns a complete test YAML — paste it into the editor or drop a file, then press “load into form”. It's validated on load; complex cases are kept as raw YAML."),
+    el("div", { class: "btn-row", style: "margin:0 0 10px" },
+      el("button", { type: "button", class: "primary", onclick: copyAgentSpec }, "⧉ copy agent spec"),
+      el("button", { type: "button", onclick: () => fileInp.click() }, "open .yaml file…"),
+      fileInp),
+    el("details", null, el("summary", null, "view the spec sent to agents"), agentPre));
+
+  async function copyAgentSpec() {
+    try {
+      if (!agentText) { const r = await api.get("/api/agent-instructions"); agentText = r.text; }
+      await navigator.clipboard.writeText(agentText);
+      toast("agent spec copied — paste it into your agent");
+    } catch (e) { toast("clipboard failed — select the spec text manually", "err"); }
+  }
 
   // meta form
   [["id", "kebab-case-id", "text"], ["name", "Human readable name", "text"],
@@ -355,7 +404,7 @@ function viewTestNew() {
   const dTemp = el("input", { type: "number", step: "0.1", value: "0" });
   const dSeed = el("input", { type: "number", value: "42" });
   const dCtx = el("input", { type: "number", value: "8192" });
-  const dTimeout = el("input", { type: "number", value: "300" });
+  const dTimeout = el("input", { type: "number", value: "900" });
   defaultsRow.append(
     el("div", { class: "field" }, el("label", null, "temperature"), dTemp),
     el("div", { class: "field" }, el("label", null, "seed"), dSeed),
@@ -369,22 +418,27 @@ function viewTestNew() {
   const addCaseBtn = el("button", { type: "button", onclick: () => addCaseEditor() }, "+ add case");
   left.append(addCaseBtn);
 
-  // right: yaml preview + validate + save
+  // right: yaml preview + validate + load + save + discard
   const yamlTA = el("textarea", { class: "yaml-preview", spellcheck: "false" });
   const statusBox = el("div");
   right.append(
-    el("h2", { style: "margin-top:0" }, "YAML preview — edit directly or via the form"),
+    el("h2", { style: "margin-top:0" }, "YAML — edit directly, paste agent output here, or edit via the form"),
     yamlTA,
-    el("div", { style: "display:flex;gap:8px;margin-top:10px" },
+    el("div", { class: "btn-row" },
       el("button", { type: "button", onclick: validateYAML }, "validate"),
-      el("button", { class: "primary", type: "button", onclick: saveYAML }, "save test")),
+      el("button", { type: "button", onclick: loadIntoForm }, "⟲ load into form"),
+      el("button", { class: "primary", type: "button", onclick: saveYAML }, "save test"),
+      el("button", { class: "danger", type: "button", onclick: discard }, "discard")),
     statusBox);
 
-  grid.append(left, right);
+  grid.append(agentCard, left, right);
   app.append(grid);
 
-  let dirty = false;
   yamlTA.addEventListener("input", () => dirty = true);
+
+  function discard() {
+    if (confirm("Discard this test? Nothing will be saved.")) location.hash = "#/tests";
+  }
 
   function collectMeta() {
     return {
@@ -395,12 +449,26 @@ function viewTestNew() {
       tags: tagsInp.value.split(",").map(s => s.trim()).filter(Boolean),
       runner: runnerSel.value,
       defaults: {
+        ...extraDefaults,
         temperature: parseFloat(dTemp.value),
         seed: parseInt(dSeed.value),
         num_ctx: parseInt(dCtx.value),
         timeout_s: parseInt(dTimeout.value),
       },
     };
+  }
+
+  // case preserved verbatim (multi graders, unknown fields) — not form-editable
+  function addRawCaseBox(raw, reason) {
+    const box = el("div", { class: "case-editor" });
+    const delBtn = el("button", { type: "button", class: "danger", onclick: () => { box.remove(); sync(); } }, "✕");
+    box.append(el("div", { class: "ce-head" },
+      el("input", { value: raw.id || "(case)", disabled: true }),
+      el("span", { class: "dim", style: "flex:1" }, `${reason} — kept as raw YAML`),
+      delBtn));
+    box._collect = () => raw;
+    casesBox.append(box);
+    sync();
   }
 
   function addCaseEditor(preset) {
@@ -417,6 +485,10 @@ function viewTestNew() {
     if (c.params?.length) paramsInp.value = c.params.map(p =>
       p.type === "choice" ? `${p.name}:choice:${p.options.join("|")}` : `${p.name}:${p.type}:${p.min}:${p.max}`).join(", ");
     const promptTA = el("textarea", { rows: 5, placeholder: "prompt (may use {param} placeholders)" }, c.prompt || "");
+    const systemInp = el("input", { placeholder: "system prompt (optional)", value: c.system || "" });
+    box._extra = c._extra || {};           // timeout_s, workspace, custom keys — preserved verbatim
+    box._graderExtra = c._graderExtra || {}; // grader options the form doesn't model
+    const extraKeys = Object.keys(box._extra).filter(k => k !== "prompt_file");
     const gFields = el("div");
     const gInputs = {};
     function renderGraderFields() {
@@ -445,15 +517,23 @@ function viewTestNew() {
       });
     }
     gkind.addEventListener("change", () => { renderGraderFields(); sync(); });
-    [cid, weight, paramsInp, promptTA].forEach(i => i.addEventListener("input", sync));
+    [cid, weight, paramsInp, promptTA, systemInp].forEach(i => i.addEventListener("input", sync));
 
     box.append(
       el("div", { class: "field" }, el("label", null, "params"), paramsInp),
       el("div", { class: "field" }, el("label", null, "prompt"), promptTA),
-      gFields);
+      el("div", { class: "field" }, el("label", null, "system"), systemInp),
+      gFields,
+      extraKeys.length ? el("div", { class: "preserved-note" },
+        `kept as-is: ${extraKeys.join(", ")}`) : null);
     renderGraderFields();
     box._collect = () => {
-      const cs = { id: cid.value.trim() || undefined, prompt: promptTA.value, weight: parseFloat(weight.value) || 1 };
+      const cs = { ...box._extra };
+      delete cs.prompt_file;
+      cs.id = cid.value.trim() || undefined;
+      cs.prompt = promptTA.value;
+      cs.weight = parseFloat(weight.value) || 1;
+      if (systemInp.value.trim()) cs.system = systemInp.value; else delete cs.system;
       const params = {};
       paramsInp.value.split(",").map(s => s.trim()).filter(Boolean).forEach(p => {
         const [nm, ty, ...rest] = p.split(":").map(x => x.trim());
@@ -462,7 +542,7 @@ function viewTestNew() {
         else params[nm] = { type: ty, min: parseFloat(rest[0]), max: parseFloat(rest[1]) };
       });
       if (Object.keys(params).length) cs.params = params;
-      const g = { kind: gkind.value };
+      const g = { ...box._graderExtra, kind: gkind.value };
       for (const [name, { inp, type }] of Object.entries(gInputs)) {
         if (type === "bool") { g[name] = inp.checked; continue; }
         const v = inp.value.trim();
@@ -489,7 +569,69 @@ function viewTestNew() {
     if (dirty) return; // user hand-edited YAML — don't clobber
     const m = collectMeta();
     const cases = $$(".case-editor", casesBox).map(b => b._collect());
-    yamlTA.value = toYAML({ ...m, cases });
+    yamlTA.value = toYAML({ ...extraTop, ...m, cases });
+  }
+
+  // paste agent YAML → validate → hydrate the form. Complex cases stay raw.
+  async function loadIntoForm() {
+    statusBox.innerHTML = "";
+    let r;
+    try {
+      r = await api.post("/api/tests/parse", { yaml: yamlTA.value });
+    } catch (e) {
+      statusBox.append(el("div", { class: "err-list", style: "margin-top:10px" }, "✗ " + e.message));
+      return;
+    }
+    if (!r.ok || !r.spec) {
+      statusBox.append(el("div", { class: "err-list", style: "margin-top:10px" },
+        (r.errors || ["invalid test"]).map(e => el("div", null, "✗ " + e))));
+      return;
+    }
+    const s = r.spec, doc = r.doc || {};
+    dirty = true; // freeze the textarea while we rebuild the form
+    metaInputs.id.value = s.id || "";
+    metaInputs.name.value = s.name || "";
+    metaInputs.description.value = s.description || "";
+    metaInputs.category.value = s.category || "general";
+    tagsInp.value = (s.tags || []).join(", ");
+    runnerSel.value = s.runner || "ollama";
+    dTemp.value = s.defaults?.temperature ?? 0;
+    dSeed.value = s.defaults?.seed ?? 42;
+    dCtx.value = s.defaults?.num_ctx ?? 8192;
+    dTimeout.value = s.defaults?.timeout_s ?? 900;
+    extraTop = {};
+    for (const k of Object.keys(doc)) if (!KNOWN_TOP.has(k)) extraTop[k] = doc[k];
+    extraDefaults = {};
+    for (const k of Object.keys(doc.defaults || {})) if (!KNOWN_DEFAULTS.has(k)) extraDefaults[k] = doc.defaults[k];
+
+    casesBox.innerHTML = "";
+    const rawCases = Array.isArray(doc.cases) ? doc.cases : [];
+    let raw = 0;
+    s.cases.forEach((c, i) => {
+      const rc = (rawCases[i] && typeof rawCases[i] === "object") ? rawCases[i] : {};
+      const g = rc.grader || {};
+      const complex = !(c.grader.kind in GRADER_FIELDS) ||
+        (c.grader.graders && c.grader.graders.length) || (g.graders && g.graders.length);
+      if (complex) { addRawCaseBox(rc, `grader: ${c.grader.kind}`); raw++; return; }
+      const extra = {};
+      for (const k of Object.keys(rc)) if (!KNOWN_CASE.has(k)) extra[k] = rc[k];
+      const gExtra = {};
+      const fieldNames = new Set((GRADER_FIELDS[c.grader.kind] || []).map(f => f[0]));
+      for (const k of Object.keys(g)) {
+        if (k !== "kind" && k !== "graders" && !fieldNames.has(k)) gExtra[k] = g[k];
+      }
+      addCaseEditor({
+        id: c.id, prompt: c.prompt, system: c.system, weight: c.weight,
+        params: c.params, grader: { kind: c.grader.kind, options: c.grader.options },
+        _extra: extra, _graderExtra: gExtra,
+      });
+    });
+    dirty = false;
+    sync();
+    statusBox.append(el("div", { class: "ok-list", style: "margin-top:10px" },
+      `✓ loaded '${s.id}' — ${s.cases.length} case(s)` +
+      (raw ? `, ${raw} kept as raw YAML` : "") +
+      (r.errors?.length ? ` (warnings: ${r.errors.length})` : "")));
   }
 
   async function validateYAML() {
@@ -508,7 +650,8 @@ function viewTestNew() {
     try {
       const r = await api.post("/api/tests", { yaml: yamlTA.value });
       toast("test saved → " + r.path);
-      location.hash = "#/test/" + collectMeta().id;
+      const m = /^id:\s*["']?([a-z0-9\-_.]+)/m.exec(yamlTA.value);
+      location.hash = "#/test/" + (m ? m[1] : collectMeta().id);
     } catch (e) {
       statusBox.innerHTML = "";
       statusBox.append(el("div", { class: "err-list", style: "margin-top:10px" }, e.message));

@@ -281,6 +281,13 @@ def validate(path: Path = typer.Argument(..., help="Test YAML file to validate")
     console.print(f"[green]✓[/] {spec.id} — {len(spec.cases)} case(s), runner={spec.runner}")
 
 
+@app.command("agent-prompt")
+def agent_prompt():
+    """Print the test-authoring spec for AI agents (pipe it into your agent)."""
+    p = Path(__file__).parent / "agent_instructions.md"
+    console.print(p.read_text(encoding="utf-8"))
+
+
 # ------------------------------------------------------------------ init
 
 @app.command()
