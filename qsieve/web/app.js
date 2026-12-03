@@ -1,0 +1,906 @@
+/* QuantSieve UI — vanilla JS SPA, hash routing, SSE for live runs */
+"use strict";
+
+// ---------------------------------------------------------------- helpers
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k === "html") n.innerHTML = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v !== null && v !== undefined) n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) {
+    if (k === null || k === undefined || k === false) continue;
+    n.append(k.nodeType ? k : document.createTextNode(String(k)));
+  }
+  return n;
+}
+
+const api = {
+  async get(p) { const r = await fetch(p); if (!r.ok) throw new Error(await r.text()); return r.json(); },
+  async post(p, body) {
+    const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || await r.text());
+    return r.json();
+  },
+  async del(p) { const r = await fetch(p, { method: "DELETE" }); if (!r.ok) throw new Error(await r.text()); return r.json(); },
+};
+
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const scoreClass = s => s == null ? "" : s >= 70 ? "s-good" : s >= 40 ? "s-mid" : "s-bad";
+const fmtScore = s => s == null ? "–" : (Math.round(s * 10) / 10).toString();
+
+function scoreCell(score, pending) {
+  return el("span", { class: "scorebar" },
+    el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
+    el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
+    pending ? el("span", { class: "chip", title: `${pending} case(s) awaiting human review` }, `${pending}⧖`) : null);
+}
+
+function toast(msg, kind = "ok") {
+  const t = el("div", { class: `notice ${kind}`, style: "position:fixed;bottom:20px;right:20px;z-index:99;max-width:380px" }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), 4000);
+}
+
+// ---------------------------------------------------------------- mini YAML emitter
+function yamlStr(v, indent) {
+  const s = String(v ?? "");
+  if (s.includes("\n")) {
+    const pad = " ".repeat(indent);
+    return "|\n" + s.split("\n").map(l => pad + "  " + l).join("\n");
+  }
+  if (/[:#\[\]{}&*!|>'"%@`]|^[\s-]|\s$|^(true|false|null|~|\d)/i.test(s) || s === "")
+    return JSON.stringify(s);
+  return s;
+}
+function yamlMap(obj, indent = 0) {
+  const pad = " ".repeat(indent);
+  let out = "";
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) continue;
+    if (v === null) { out += `${pad}${k}: null\n`; continue; }
+    if (Array.isArray(v)) {
+      if (v.length === 0) { out += `${pad}${k}: []\n`; continue; }
+      if (v.every(x => typeof x !== "object")) {
+        out += `${pad}${k}: [${v.map(x => typeof x === "string" ? JSON.stringify(x) : x).join(", ")}]\n`;
+      } else {
+        out += `${pad}${k}:\n` + v.map(item => yamlList(item, indent + 2)).join("");
+      }
+      continue;
+    }
+    if (typeof v === "object") {
+      out += `${pad}${k}:\n` + yamlMap(v, indent + 2);
+      continue;
+    }
+    if (typeof v === "boolean" || typeof v === "number") { out += `${pad}${k}: ${v}\n`; continue; }
+    const rendered = yamlStr(v, indent);
+    out += rendered.startsWith("|") ? `${pad}${k}: ${rendered}\n` : `${pad}${k}: ${rendered}\n`;
+  }
+  return out;
+}
+function yamlList(item, indent) {
+  const pad = " ".repeat(indent);
+  if (typeof item !== "object") return `${pad}- ${item}\n`;
+  const keys = Object.keys(item);
+  if (!keys.length) return `${pad}- {}\n`;
+  let out = "";
+  let first = true;
+  for (const k of keys) {
+    const v = item[k];
+    if (v === undefined) continue;
+    const prefix = first ? `${pad}- ` : `${pad}  `;
+    first = false;
+    if (v !== null && typeof v === "object") {
+      if (Array.isArray(v)) {
+        out += `${prefix}${k}:\n`;
+        out += v.map(x => yamlList(x, indent + 4)).join("");
+      } else {
+        out += `${prefix}${k}:\n` + yamlMap(v, indent + 4);
+      }
+    } else {
+      const rendered = typeof v === "string" ? yamlStr(v, indent + 2) : v;
+      out += rendered.startsWith("|")
+        ? `${prefix}${k}: |\n` + String(v).split("\n").map(l => " ".repeat(indent + 4) + l).join("\n") + "\n"
+        : `${prefix}${k}: ${rendered}\n`;
+    }
+  }
+  return out;
+}
+const toYAML = obj => yamlMap(obj, 0);
+
+// ---------------------------------------------------------------- SSE bus
+const bus = new EventSource("/api/events");
+const busListeners = new Set();
+bus.onmessage = e => {
+  try { const ev = JSON.parse(e.data); busListeners.forEach(fn => fn(ev)); } catch {}
+};
+
+// ---------------------------------------------------------------- state
+let routeCleanup = null;
+const app = $("#app");
+
+function setActiveNav(key) {
+  $$("nav a[data-nav]").forEach(a => a.classList.toggle("active", a.dataset.nav === key));
+}
+
+async function refreshReviewBadge() {
+  try {
+    const { items } = await api.get("/api/review");
+    const b = $("#review-badge");
+    b.textContent = items.length;
+    b.classList.toggle("hidden", items.length === 0);
+  } catch {}
+}
+
+async function checkOllama() {
+  const n = $("#ollama-status");
+  try {
+    const { models } = await api.get("/api/models");
+    n.textContent = `ollama · ${models.length} model(s)`;
+    n.className = "nav-right ok";
+  } catch {
+    n.textContent = "ollama unreachable";
+    n.className = "nav-right down";
+  }
+}
+
+// ================================================================ VIEWS
+
+// ---------------------------------------------------------- dashboard
+async function viewDashboard() {
+  setActiveNav("dash");
+  app.innerHTML = "";
+  const [lb, tdata] = await Promise.all([api.get("/api/leaderboard"), api.get("/api/tests")]);
+  const tests = tdata.tests;
+  const cats = {};
+  tests.forEach(t => { (cats[t.category] = cats[t.category] || []).push(t.id); });
+
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, "Leaderboard", el("span", { class: "sub" }, "latest completed run per model × test")),
+    el("span", { class: "grow" }),
+    el("a", { class: "btn", href: "#/launch" }, "Launch a run →")));
+
+  if (!lb.models.length) {
+    app.append(el("div", { class: "card", style: "text-align:center;padding:50px" },
+      el("p", { class: "dim" }, "No completed runs yet."),
+      el("a", { class: "btn primary", href: "#/launch" }, "Run your first benchmark")));
+    return;
+  }
+
+  // order test columns by category
+  const colTests = [];
+  Object.keys(cats).sort().forEach(c => cats[c].sort().forEach(t => colTests.push({ id: t, cat: c })));
+
+  // aggregate category + overall per model
+  const agg = m => {
+    const byCat = {};
+    for (const [tid, cell] of Object.entries(m.tests)) {
+      (byCat[cell.category] = byCat[cell.category] || []).push(cell.score);
+    }
+    const catAvg = {};
+    for (const [c, arr] of Object.entries(byCat)) {
+      const vals = arr.filter(v => v != null);
+      catAvg[c] = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    }
+    const allCat = Object.values(catAvg).filter(v => v != null);
+    const overall = allCat.length ? allCat.reduce((a, b) => a + b, 0) / allCat.length : null;
+    return { catAvg, overall };
+  };
+
+  const tbl = el("table");
+  const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"));
+  let lastCat = null;
+  colTests.forEach(ct => {
+    if (ct.cat !== lastCat) { catRow.append(el("th", { colspan: cats[ct.cat].length }, ct.cat)); lastCat = ct.cat; }
+  });
+  catRow.append(el("th"));
+  const headRow = el("tr", {},
+    el("th", null, "model"),
+    el("th", null, "quant"),
+    el("th", { class: "num" }, "params"),
+    colTests.map(ct => el("th", { class: "num", title: ct.id }, ct.id.replace(/^(en|pl|agentic)-/, ""))),
+    el("th", { class: "num" }, "overall"));
+  tbl.append(el("thead", null, catRow, headRow));
+
+  const tbody = el("tbody");
+  lb.models
+    .slice()
+    .sort((a, b) => (agg(b).overall ?? -1) - (agg(a).overall ?? -1))
+    .forEach(m => {
+      const { overall } = agg(m);
+      const tr = el("tr", null,
+        el("td", null, el("span", { class: "model-name" }, m.model)),
+        el("td", null, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
+        el("td", { class: "num dim" }, m.meta?.parameter_size || "?"),
+        colTests.map(ct => {
+          const cell = m.tests[ct.id];
+          if (!cell) return el("td", { class: "num dim" }, "–");
+          return el("td", { class: "num" }, scoreCell(cell.score, cell.pending));
+        }),
+        el("td", { class: "num overall" },
+          el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))));
+      tr.style.cursor = "pointer";
+      tr.onclick = () => location.hash = "#/compare?models=" + encodeURIComponent(m.model);
+      tbody.append(tr);
+    });
+  tbl.append(tbody);
+  app.append(el("div", { class: "card", style: "padding:6px 10px" }, tbl));
+  app.append(el("p", { class: "dim", style: "margin-top:10px;font-size:12px" },
+    "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means. Click a row to compare."));
+}
+
+// ---------------------------------------------------------- tests list
+async function viewTests() {
+  setActiveNav("tests");
+  app.innerHTML = "";
+  const { tests, errors } = await api.get("/api/tests");
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, "Tests", el("span", { class: "sub" }, `${tests.length} defined`)),
+    el("span", { class: "grow" }),
+    el("a", { class: "btn primary", href: "#/tests/new" }, "+ New test")));
+
+  errors?.forEach(e => app.append(el("div", { class: "notice warn mono" }, e)));
+
+  const byCat = {};
+  tests.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
+  for (const cat of Object.keys(byCat).sort()) {
+    app.append(el("h2", null, cat));
+    const grid = el("div", { class: "test-grid" });
+    byCat[cat].forEach(t => {
+      const card = el("div", { class: "test-card" },
+        el("h3", null, t.name, el("span", { class: "tid" }, t.id)),
+        el("div", { class: "desc" }, t.description || ""),
+        el("div", { class: "meta" },
+          el("span", { class: "chip runner-" + t.runner }, t.runner),
+          el("span", { class: "chip" }, `${t.n_cases} cases`),
+          t.tags.map(tag => el("span", { class: "chip" }, tag))));
+      card.onclick = () => location.hash = "#/test/" + t.id;
+      grid.append(card);
+    });
+    app.append(grid);
+  }
+}
+
+// ---------------------------------------------------------- test detail
+async function viewTestDetail(id) {
+  setActiveNav("tests");
+  app.innerHTML = "";
+  const t = await api.get("/api/tests/" + encodeURIComponent(id));
+  const s = t.summary;
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, s.name, el("span", { class: "sub" }, s.id)),
+    el("span", { class: "grow" }),
+    el("a", { class: "btn", href: "#/launch?tests=" + s.id }, "Run this test →")));
+
+  app.append(el("div", { class: "card" },
+    el("p", { class: "dim", style: "margin-top:0" }, s.description),
+    el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
+      el("span", { class: "chip cat" }, s.category),
+      el("span", { class: "chip runner-" + s.runner }, s.runner),
+      el("span", { class: "chip" }, `v${s.version}`),
+      s.tags.map(x => el("span", { class: "chip" }, x)),
+      el("span", { class: "chip", title: s.path }, s.path.split("/").slice(-2).join("/")))));
+
+  app.append(el("h2", null, `cases (${t.cases.length})`));
+  t.cases.forEach(c => {
+    const card = el("div", { class: "card case-card" },
+      el("div", { class: "case-head", onclick: e => card.classList.toggle("open") },
+        el("span", { class: "cid" }, c.id),
+        el("span", { class: "chip" }, `grader: ${c.grader.kind}`),
+        c.params.length ? el("span", { class: "chip" }, "seeded") : null,
+        el("span", { class: "tail dim" }, "▾")),
+      el("div", { class: "case-body" },
+        el("label", null, "prompt"), el("pre", null, c.prompt),
+        c.system ? [el("label", null, "system"), el("pre", null, c.system)] : null,
+        el("label", null, "grader"), el("pre", null, JSON.stringify(c.grader, null, 2))));
+    app.append(card);
+  });
+
+  app.append(el("h2", null, "yaml source"));
+  app.append(el("pre", { class: "mono" }, t.yaml));
+}
+
+// ---------------------------------------------------------- new test wizard
+const GRADER_FIELDS = {
+  exact: [["expected", "text"], ["ignore_case", "bool", true], ["normalize_ws", "bool", true]],
+  contains: [["terms", "csv"], ["require_all", "bool", false], ["forbidden", "csv"]],
+  regex: [["pattern", "text"], ["full", "bool", false], ["ignore_case", "bool", true]],
+  json: [["type", "select", ["object", "array", ""]], ["required", "csv"], ["fields", "kvlines"]],
+  numeric: [["expected", "text"], ["expr", "text"], ["rel_tolerance", "number", 0.01], ["abs_tolerance", "number"]],
+  verify_script: [["command", "textarea"], ["script", "text"]],
+  manual: [["rubric", "textarea"], ["reference", "textarea"]],
+};
+
+function viewTestNew() {
+  setActiveNav("tests");
+  app.innerHTML = "";
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, "New test", el("span", { class: "sub" }, "saved to user tests directory"))));
+
+  const meta = {};
+  const metaInputs = {};
+  const grid = el("div", { class: "wizard" });
+  const left = el("div", { class: "card" });
+  const right = el("div", { class: "card" });
+
+  // meta form
+  [["id", "kebab-case-id", "text"], ["name", "Human readable name", "text"],
+   ["description", "What does this test measure?", "text"], ["category", "e.g. polish/grammar or logic", "text"]]
+    .forEach(([k, ph]) => {
+      const inp = el("input", { placeholder: ph });
+      metaInputs[k] = inp;
+      left.append(el("div", { class: "field" }, el("label", null, k), inp));
+    });
+  const tagsInp = el("input", { placeholder: "comma, separated, tags" });
+  metaInputs.tags = tagsInp;
+  const runnerSel = el("select", null,
+    el("option", { value: "ollama" }, "ollama — prompt/response"),
+    el("option", { value: "opencode" }, "opencode — agentic task"));
+  metaInputs.runner = runnerSel;
+  left.append(el("div", { class: "form-row" },
+    el("div", { class: "field" }, el("label", null, "tags"), tagsInp),
+    el("div", { class: "field" }, el("label", null, "runner"), runnerSel)));
+  const defaultsRow = el("div", { class: "form-row" });
+  const dTemp = el("input", { type: "number", step: "0.1", value: "0" });
+  const dSeed = el("input", { type: "number", value: "42" });
+  const dCtx = el("input", { type: "number", value: "8192" });
+  const dTimeout = el("input", { type: "number", value: "300" });
+  defaultsRow.append(
+    el("div", { class: "field" }, el("label", null, "temperature"), dTemp),
+    el("div", { class: "field" }, el("label", null, "seed"), dSeed),
+    el("div", { class: "field" }, el("label", null, "num_ctx"), dCtx),
+    el("div", { class: "field" }, el("label", null, "timeout s"), dTimeout));
+  left.append(defaultsRow);
+
+  left.append(el("h2", null, "cases"));
+  const casesBox = el("div");
+  left.append(casesBox);
+  const addCaseBtn = el("button", { type: "button", onclick: () => addCaseEditor() }, "+ add case");
+  left.append(addCaseBtn);
+
+  // right: yaml preview + validate + save
+  const yamlTA = el("textarea", { class: "yaml-preview", spellcheck: "false" });
+  const statusBox = el("div");
+  right.append(
+    el("h2", { style: "margin-top:0" }, "YAML preview — edit directly or via the form"),
+    yamlTA,
+    el("div", { style: "display:flex;gap:8px;margin-top:10px" },
+      el("button", { type: "button", onclick: validateYAML }, "validate"),
+      el("button", { class: "primary", type: "button", onclick: saveYAML }, "save test")),
+    statusBox);
+
+  grid.append(left, right);
+  app.append(grid);
+
+  let dirty = false;
+  yamlTA.addEventListener("input", () => dirty = true);
+
+  function collectMeta() {
+    return {
+      id: metaInputs.id.value.trim(),
+      name: metaInputs.name.value.trim(),
+      description: metaInputs.description.value.trim(),
+      category: metaInputs.category.value.trim() || "general",
+      tags: tagsInp.value.split(",").map(s => s.trim()).filter(Boolean),
+      runner: runnerSel.value,
+      defaults: {
+        temperature: parseFloat(dTemp.value),
+        seed: parseInt(dSeed.value),
+        num_ctx: parseInt(dCtx.value),
+        timeout_s: parseInt(dTimeout.value),
+      },
+    };
+  }
+
+  function addCaseEditor(preset) {
+    const c = preset || {};
+    const box = el("div", { class: "case-editor" });
+    const cid = el("input", { placeholder: "case id", value: c.id || "" });
+    const weight = el("input", { type: "number", value: c.weight ?? 1, style: "max-width:80px" });
+    const gkind = el("select", null,
+      Object.keys(GRADER_FIELDS).map(k => el("option", { value: k, selected: (c.grader?.kind === k) || null }, k)));
+    const delBtn = el("button", { type: "button", class: "danger", onclick: () => { box.remove(); sync(); } }, "✕");
+    box.append(el("div", { class: "ce-head" }, cid, el("span", { class: "dim" }, "w:"), weight, gkind, delBtn));
+
+    const paramsInp = el("input", { placeholder: "params: a:int:1:9, op:choice:x|y (optional)" });
+    if (c.params?.length) paramsInp.value = c.params.map(p =>
+      p.type === "choice" ? `${p.name}:choice:${p.options.join("|")}` : `${p.name}:${p.type}:${p.min}:${p.max}`).join(", ");
+    const promptTA = el("textarea", { rows: 5, placeholder: "prompt (may use {param} placeholders)" }, c.prompt || "");
+    const gFields = el("div");
+    const gInputs = {};
+    function renderGraderFields() {
+      gFields.innerHTML = "";
+      (GRADER_FIELDS[gkind.value] || []).forEach(([name, type, def]) => {
+        const cur = c.grader?.options?.[name];
+        let inp;
+        if (type === "bool") {
+          inp = el("input", { type: "checkbox" });
+          inp.checked = cur !== undefined ? !!cur : !!def;
+        } else if (type === "textarea") {
+          inp = el("textarea", { rows: 3 }, Array.isArray(cur) ? cur.join("\n") : (cur ?? ""));
+        } else if (type === "select") {
+          inp = el("select", null, def.map(o => el("option", { value: o }, o || "(any)")));
+          if (cur !== undefined) inp.value = cur;
+        } else if (type === "kvlines") {
+          inp = el("textarea", { rows: 2, placeholder: "key = value (one per line)" },
+            cur && typeof cur === "object" ? Object.entries(cur).map(([k, v]) => `${k} = ${v}`).join("\n") : "");
+        } else {
+          inp = el("input", { type: type === "number" ? "number" : "text", step: "any" });
+          if (cur !== undefined && cur !== null) inp.value = Array.isArray(cur) ? cur.join(", ") : cur;
+        }
+        inp.addEventListener("input", sync);
+        gInputs[name] = { inp, type };
+        gFields.append(el("div", { class: "field" }, el("label", null, `grader.${name}`), inp));
+      });
+    }
+    gkind.addEventListener("change", () => { renderGraderFields(); sync(); });
+    [cid, weight, paramsInp, promptTA].forEach(i => i.addEventListener("input", sync));
+
+    box.append(
+      el("div", { class: "field" }, el("label", null, "params"), paramsInp),
+      el("div", { class: "field" }, el("label", null, "prompt"), promptTA),
+      gFields);
+    renderGraderFields();
+    box._collect = () => {
+      const cs = { id: cid.value.trim() || undefined, prompt: promptTA.value, weight: parseFloat(weight.value) || 1 };
+      const params = {};
+      paramsInp.value.split(",").map(s => s.trim()).filter(Boolean).forEach(p => {
+        const [nm, ty, ...rest] = p.split(":").map(x => x.trim());
+        if (!nm || !ty) return;
+        if (ty === "choice") params[nm] = { type: "choice", options: rest.join(":").split("|").map(x => x.trim()).filter(Boolean) };
+        else params[nm] = { type: ty, min: parseFloat(rest[0]), max: parseFloat(rest[1]) };
+      });
+      if (Object.keys(params).length) cs.params = params;
+      const g = { kind: gkind.value };
+      for (const [name, { inp, type }] of Object.entries(gInputs)) {
+        if (type === "bool") { g[name] = inp.checked; continue; }
+        const v = inp.value.trim();
+        if (v === "") continue;
+        if (type === "csv") g[name] = v.split(",").map(s => s.trim()).filter(Boolean);
+        else if (type === "kvlines") {
+          g[name] = {};
+          v.split("\n").forEach(line => {
+            const i = line.indexOf("=");
+            if (i > 0) g[name][line.slice(0, i).trim()] = line.slice(i + 1).trim();
+          });
+        }
+        else if (type === "number") g[name] = parseFloat(v);
+        else g[name] = v;
+      }
+      cs.grader = g;
+      return cs;
+    };
+    casesBox.append(box);
+    sync();
+  }
+
+  function sync() {
+    if (dirty) return; // user hand-edited YAML — don't clobber
+    const m = collectMeta();
+    const cases = $$(".case-editor", casesBox).map(b => b._collect());
+    yamlTA.value = toYAML({ ...m, cases });
+  }
+
+  async function validateYAML() {
+    try {
+      const r = await api.post("/api/tests/validate", { yaml: yamlTA.value });
+      statusBox.innerHTML = "";
+      statusBox.append(r.ok
+        ? el("div", { class: "ok-list", style: "margin-top:10px" }, "✓ valid test definition")
+        : el("div", { class: "err-list", style: "margin-top:10px" }, r.errors.map(e => el("div", null, "✗ " + e))));
+      return r.ok;
+    } catch (e) { toast(e.message, "err"); return false; }
+  }
+
+  async function saveYAML() {
+    if (!(await validateYAML())) return;
+    try {
+      const r = await api.post("/api/tests", { yaml: yamlTA.value });
+      toast("test saved → " + r.path);
+      location.hash = "#/test/" + collectMeta().id;
+    } catch (e) {
+      statusBox.innerHTML = "";
+      statusBox.append(el("div", { class: "err-list", style: "margin-top:10px" }, e.message));
+    }
+  }
+
+  addCaseEditor({ grader: { kind: "exact" } });
+}
+
+// ---------------------------------------------------------- launch
+async function viewLaunch() {
+  setActiveNav("launch");
+  app.innerHTML = "";
+  const [{ tests }, { models }] = await Promise.all([api.get("/api/tests"), api.get("/api/models")]);
+  const preTests = new URLSearchParams(location.hash.split("?")[1] || "").get("tests")?.split(",") || [];
+
+  app.append(el("div", { class: "page-head" }, el("h1", null, "Launch benchmark", el("span", { class: "sub" }, "tests × models"))));
+  const grid = el("div", { class: "launch-grid" });
+  const left = el("div"), right = el("div");
+
+  // tests picker grouped by category
+  const byCat = {};
+  tests.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
+  const testCbs = {};
+  for (const cat of Object.keys(byCat).sort()) {
+    const g = el("div", { class: "pick-group" }, el("h4", null, cat));
+    byCat[cat].forEach(t => {
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = preTests.includes(t.id);
+      testCbs[t.id] = cb;
+      g.append(el("label", { class: "checkline" }, cb,
+        el("span", null, `${t.name} `, el("span", { class: "dim mono" }, `${t.id} · ${t.n_cases}c`),
+           el("span", { class: "chip runner-" + t.runner, style: "margin-left:6px" }, t.runner))));
+    });
+    left.append(g);
+  }
+
+  // models picker
+  const modelCbs = {};
+  const mGroup = el("div", { class: "pick-group" }, el("h4", null, "ollama models"));
+  if (!models.length) mGroup.append(el("p", { class: "dim" }, "No models pulled. `ollama pull <model>` first."));
+  models.forEach(m => {
+    const cb = el("input", { type: "checkbox" });
+    modelCbs[m.name] = cb;
+    mGroup.append(el("label", { class: "model-row" }, cb,
+      el("span", { class: "mname" }, m.name),
+      el("span", { class: "mmeta" },
+        el("span", { class: "chip" }, m.quant || "?"),
+        el("span", { class: "chip" }, m.parameter_size || "?"),
+        el("span", { class: "chip" }, m.size_gb + "GB"))));
+  });
+  right.append(mGroup);
+
+  // options
+  const oSeed = el("input", { type: "number", value: "42" });
+  const oTemp = el("input", { type: "number", step: "0.1", value: "0" });
+  const oCtx = el("input", { type: "number", value: "8192" });
+  const oTimeout = el("input", { type: "number", value: "300" });
+  right.append(el("div", { class: "pick-group" }, el("h4", null, "run options"),
+    el("div", { class: "form-row" },
+      el("div", { class: "field" }, el("label", null, "seed"), oSeed),
+      el("div", { class: "field" }, el("label", null, "temperature"), oTemp),
+      el("div", { class: "field" }, el("label", null, "num_ctx"), oCtx),
+      el("div", { class: "field" }, el("label", null, "timeout s"), oTimeout))));
+
+  const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" }, "◈ Launch");
+  const msg = el("div", { style: "margin-top:10px" });
+  launchBtn.onclick = async () => {
+    const selT = Object.entries(testCbs).filter(([, c]) => c.checked).map(([k]) => k);
+    const selM = Object.entries(modelCbs).filter(([, c]) => c.checked).map(([k]) => k);
+    if (!selT.length || !selM.length) { msg.innerHTML = ""; msg.append(el("div", { class: "notice warn" }, "Select at least one test and one model.")); return; }
+    launchBtn.disabled = true;
+    try {
+      const r = await api.post("/api/launch", {
+        tests: selT, models: selM,
+        options: { seed: +oSeed.value, temperature: +oTemp.value, num_ctx: +oCtx.value, timeout_s: +oTimeout.value },
+      });
+      location.hash = "#/run/" + r.run_ids[0];
+    } catch (e) {
+      msg.innerHTML = ""; msg.append(el("div", { class: "notice err" }, e.message));
+      launchBtn.disabled = false;
+    }
+  };
+  right.append(launchBtn, msg);
+  grid.append(el("div", null, el("h2", { style: "margin-top:0" }, "tests"), left),
+            el("div", null, el("h2", { style: "margin-top:0" }, "models"), right));
+  app.append(grid);
+}
+
+// ---------------------------------------------------------- runs list
+async function viewRuns() {
+  setActiveNav("runs");
+  app.innerHTML = "";
+  const { runs } = await api.get("/api/runs");
+  app.append(el("div", { class: "page-head" }, el("h1", null, "Runs")));
+  const tbl = el("table");
+  tbl.append(el("thead", null, el("tr", null,
+    ["run", "model", "status", "progress", "tests", "created"].map(h => el("th", null, h)))));
+  const tb = el("tbody");
+  runs.forEach(r => {
+    const tr = el("tr", null,
+      el("td", { class: "mono" }, r.id),
+      el("td", { class: "model-name" }, r.model),
+      el("td", null, el("span", { class: "status " + r.status }, r.status)),
+      el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`),
+      el("td", { class: "dim" }, JSON.parse(r.test_ids_json || "[]").join(", ").slice(0, 60)),
+      el("td", { class: "dim mono" }, (r.created_at || "").slice(0, 19).replace("T", " ")));
+    tr.style.cursor = "pointer";
+    tr.onclick = () => location.hash = "#/run/" + r.id;
+    tb.append(tr);
+  });
+  tbl.append(tb);
+  app.append(el("div", { class: "card", style: "padding:6px 10px" }, tbl));
+}
+
+// ---------------------------------------------------------- run detail (live)
+async function viewRunDetail(id) {
+  setActiveNav("runs");
+  app.innerHTML = "";
+  const data = await api.get("/api/runs/" + id);
+  const r = data.run;
+  const meta = JSON.parse(r.model_meta_json || "{}");
+
+  const progress = el("div", { class: "progress-fill", style: `width:${r.n_cases ? r.n_done / r.n_cases * 100 : 0}%` });
+  const statusEl = el("span", { class: "status " + r.status }, r.status);
+  const abortBtn = el("button", { class: "danger" }, "abort");
+  abortBtn.onclick = () => api.post(`/api/runs/${id}/abort`).catch(e => toast(e.message, "err"));
+
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, `run ${r.id}`, el("span", { class: "sub" }, r.model)),
+    statusEl,
+    el("span", { class: "grow" }), abortBtn));
+
+  app.append(el("div", { class: "card" },
+    el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
+      el("span", { class: "chip" }, "quant: " + (meta.quantization_level || "?")),
+      el("span", { class: "chip" }, "params: " + (meta.parameter_size || "?")),
+      el("span", { class: "chip" }, "family: " + (meta.family || "?")),
+      el("span", { class: "chip", title: meta.digest }, "digest: " + String(meta.digest || "?").slice(0, 12)),
+      el("span", { class: "chip" }, "ollama " + (meta.ollama_version || "?")),
+      el("span", { class: "chip" }, r.hardware || "")),
+    el("div", { class: "progress-wrap" }, progress),
+    el("div", { class: "dim mono", id: "progress-label" }, `${r.n_done}/${r.n_cases} cases`)));
+
+  const caseCards = {};
+  const listBox = el("div");
+  app.append(el("h2", null, "cases"), listBox);
+
+  function renderCase(c) {
+    let card = caseCards[c.test_id + "/" + c.case_id];
+    const score = c.score_human ?? c.score_auto;
+    if (!card) {
+      const respPre = el("pre", { class: "response-box" }, c.response || "");
+      const body = el("div", { class: "case-body" });
+      card = el("div", { class: "card case-card" });
+      const head = el("div", { class: "case-head", onclick: () => card.classList.toggle("open") });
+      card.append(head, body);
+      card._head = head; card._body = body; card._resp = respPre;
+      caseCards[c.test_id + "/" + c.case_id] = card;
+      listBox.append(card);
+    }
+    const head = card._head;
+    head.innerHTML = "";
+    head.append(
+      el("span", { class: "cid" }, `${c.test_id}/${c.case_id}`),
+      el("span", { class: "status " + c.status }, c.status),
+      el("span", { class: "tail" },
+        score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
+        c.tps ? el("span", { class: "dim mono" }, `${c.tps} t/s`) : null,
+        el("span", { class: "dim" }, "▾")));
+
+    const body = card._body;
+    body.innerHTML = "";
+    const gd = JSON.parse(c.grader_detail_json || "{}");
+    card._resp.textContent = c.response || "";
+    card._resp.classList.toggle("stream-cursor", c.status === "running");
+    const scoreInp = el("input", { type: "number", min: 0, max: 100, value: c.score_human ?? "", placeholder: "0–100", style: "width:90px" });
+    const noteInp = el("input", { placeholder: "note (optional)", value: c.human_note || "" });
+    const saveBtn = el("button", null, "save human score");
+    saveBtn.onclick = async () => {
+      if (scoreInp.value === "") return;
+      await api.post("/api/review", { result_id: c.id, score: +scoreInp.value, note: noteInp.value || null });
+      toast("score saved");
+      refreshRun();
+      refreshReviewBadge();
+    };
+    body.append(
+      el("label", null, "prompt"), el("pre", null, c.prompt_rendered),
+      el("label", null, "response"), card._resp,
+      el("div", { class: "kv" },
+        el("dt", null, "timing"), el("dd", { class: "mono" },
+          `ttft ${c.ttft_ms ?? "–"}ms · ${c.duration_ms ?? "–"}ms total · ${c.tps ?? "–"} tok/s · ${c.eval_tokens ?? "–"} tok`),
+        el("dt", null, "scores"), el("dd", { class: "mono" }, `auto ${fmtScore(c.score_auto)} · human ${fmtScore(c.score_human)}`),
+        c.error ? [el("dt", null, "error"), el("dd", { class: "s-bad mono" }, c.error)] : null,
+        el("dt", null, "grader"), el("dd", null, el("pre", { style: "margin:0;max-height:200px" }, JSON.stringify(gd, null, 2)))),
+      el("div", { style: "display:flex;gap:8px;margin-top:10px;align-items:center" },
+        el("span", { class: "dim" }, "human override:"), scoreInp, noteInp, saveBtn));
+    return card;
+  }
+
+  let cases = data.cases;
+  cases.forEach(renderCase);
+
+  function refreshRun() {
+    api.get("/api/runs/" + id).then(d => {
+      d.cases.forEach(renderCase);
+      cases = d.cases;
+      statusEl.className = "status " + d.run.status;
+      statusEl.textContent = d.run.status;
+      progress.style.width = (d.run.n_cases ? d.run.n_done / d.run.n_cases * 100 : 0) + "%";
+      $("#progress-label").textContent = `${d.run.n_done}/${d.run.n_cases} cases`;
+      refreshReviewBadge();
+    }).catch(() => {});
+  }
+
+  // SSE live updates
+  const listener = ev => {
+    if (ev.run_id !== id) return;
+    if (ev.type === "case_start") refreshRun();
+    else if (ev.type === "delta") {
+      const card = caseCards[ev.test_id + "/" + ev.case_id];
+      if (card) { card._resp.textContent += ev.delta; card._resp.scrollTop = card._resp.scrollHeight; }
+    }
+    else if (ev.type === "case_done") refreshRun();
+    else if (ev.type === "run_done") { refreshRun(); busListeners.delete(listener); }
+  };
+  busListeners.add(listener);
+  routeCleanup = () => busListeners.delete(listener);
+}
+
+// ---------------------------------------------------------- review queue
+async function viewReview() {
+  setActiveNav("review");
+  app.innerHTML = "";
+  const { items } = await api.get("/api/review");
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, "Human review", el("span", { class: "sub" }, `${items.length} case(s) waiting`))));
+  if (!items.length) {
+    app.append(el("div", { class: "card", style: "text-align:center;padding:40px" },
+      el("p", { class: "dim" }, "Nothing to review — all deterministic graders agree. ◈")));
+    return;
+  }
+  app.append(el("p", { class: "dim", style: "font-size:12.5px" },
+    "Score each response 0–100 against the rubric. Human score overrides the auto score. ",
+    el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " adjust · ",
+    el("span", { class: "kbd" }, "Enter"), " save & next"));
+
+  const queue = [...items];
+  let idx = 0;
+
+  const container = el("div");
+  app.append(container);
+
+  function show(i) {
+    idx = Math.max(0, Math.min(queue.length - 1, i));
+    const c = queue[idx];
+    const gd = JSON.parse(c.grader_detail_json || "{}");
+    container.innerHTML = "";
+
+    const slider = el("input", { type: "range", min: 0, max: 100, value: c.score_human ?? 50 });
+    const big = el("div", { class: "score-big" }, slider.value);
+    const note = el("input", { placeholder: "note (optional)" });
+    slider.oninput = () => { big.textContent = slider.value; big.className = "score-big " + scoreClass(+slider.value); };
+
+    const submit = async (advance = true) => {
+      await api.post("/api/review", { result_id: c.id, score: +slider.value, note: note.value || null });
+      queue.splice(idx, 1);
+      refreshReviewBadge();
+      if (!queue.length) { viewReview(); return; }
+      show(Math.min(idx, queue.length - 1));
+    };
+
+    const grid = el("div", { class: "review-grid" });
+    grid.append(
+      el("div", { class: "card" },
+        el("h2", { style: "margin-top:0" }, "prompt"),
+        el("pre", { class: "response-box" }, c.prompt_rendered)),
+      el("div", { class: "card" },
+        el("h2", { style: "margin-top:0" }, `response — ${c.model}`),
+        el("pre", { class: "response-box" }, c.response || "(no response)")));
+    container.append(
+      el("div", { class: "card", style: "margin-bottom:14px" },
+        el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+          el("span", { class: "chip cat" }, c.test_id),
+          el("span", { class: "chip" }, c.case_id),
+          el("span", { class: "chip runner-ollama" }, c.model),
+          el("span", { class: "dim mono", style: "margin-left:auto" }, `${idx + 1} / ${queue.length}`))),
+      grid,
+      el("div", { class: "card rubric", style: "margin-top:14px" },
+        el("h2", { style: "margin-top:0" }, "rubric"),
+        el("pre", null, gd.rubric || "(no rubric provided)"),
+        gd.reference ? [el("h2", null, "reference answer"), el("pre", null, gd.reference)] : null),
+      el("div", { class: "card", style: "margin-top:14px" },
+        el("div", { class: "slider-row" }, slider, big),
+        el("div", { style: "display:flex;gap:10px" },
+          note,
+          el("button", { class: "primary", style: "white-space:nowrap", onclick: () => submit() }, "save & next"),
+          el("button", { onclick: () => show(idx - 1) }, "← prev"),
+          el("button", { onclick: () => show(idx + 1) }, "next →"))));
+
+    const keyHandler = e => {
+      if (e.target.tagName === "INPUT" && e.target.type !== "range" || e.target.tagName === "TEXTAREA") return;
+      if (e.key === "ArrowLeft") { slider.value = +slider.value - 5; slider.oninput(); }
+      else if (e.key === "ArrowRight") { slider.value = +slider.value + 5; slider.oninput(); }
+      else if (e.key === "Enter") { submit(); }
+    };
+    document.addEventListener("keydown", keyHandler);
+    routeCleanup = () => document.removeEventListener("keydown", keyHandler);
+  }
+  show(0);
+}
+
+// ---------------------------------------------------------- compare
+async function viewCompare() {
+  setActiveNav("compare");
+  app.innerHTML = "";
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const preModels = new Set((params.get("models") || "").split(",").filter(Boolean));
+  const [lb, tdata] = await Promise.all([api.get("/api/leaderboard"), api.get("/api/tests")]);
+
+  app.append(el("div", { class: "page-head" }, el("h1", null, "Compare models")));
+  const selBox = el("div", { class: "card", style: "margin-bottom:14px;display:flex;gap:14px;flex-wrap:wrap" });
+  const cbs = {};
+  lb.models.forEach(m => {
+    const cb = el("input", { type: "checkbox" });
+    cb.checked = preModels.has(m.model);
+    cbs[m.model] = cb;
+    selBox.append(el("label", { class: "checkline" }, cb, el("span", { class: "mono" }, m.model),
+      el("span", { class: "chip" }, m.meta?.quantization_level || "?")));
+  });
+  app.append(selBox);
+
+  const tblBox = el("div");
+  app.append(tblBox);
+
+  function renderTable() {
+    tblBox.innerHTML = "";
+    const selected = lb.models.filter(m => cbs[m.model].checked);
+    if (!selected.length) { tblBox.append(el("p", { class: "dim" }, "select models above")); return; }
+    const testIds = [...new Set(selected.flatMap(m => Object.keys(m.tests)))].sort();
+    const tbl = el("table");
+    tbl.append(el("thead", null, el("tr", null,
+      el("th", null, "test"), el("th", null, "category"),
+      selected.map(m => el("th", { class: "num" }, m.model)))));
+    const tb = el("tbody");
+    testIds.forEach(tid => {
+      const cat = tdata.tests.find(t => t.id === tid)?.category || "?";
+      tb.append(el("tr", null,
+        el("td", { class: "mono" }, tid),
+        el("td", null, el("span", { class: "chip cat" }, cat)),
+        selected.map(m => {
+          const cell = m.tests[tid];
+          return el("td", { class: "num" }, cell ? scoreCell(cell.score, cell.pending) : el("span", { class: "dim" }, "–"));
+        })));
+    });
+    // category aggregates
+    const cats = [...new Set(testIds.map(t => tdata.tests.find(x => x.id === t)?.category || "?"))].sort();
+    tb.append(el("tr", null, el("td", { colspan: 2 + selected.length }, el("h2", { style: "margin:10px 0 0" }, "category means"))));
+    cats.forEach(cat => {
+      tb.append(el("tr", null,
+        el("td", { class: "dim" }, cat), el("td"),
+        selected.map(m => {
+          const vals = testIds.filter(t => (tdata.tests.find(x => x.id === t)?.category || "?") === cat)
+            .map(t => m.tests[t]?.score).filter(v => v != null);
+          const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+          return el("td", { class: "num" }, el("span", { class: "score-num " + scoreClass(avg) }, fmtScore(avg)));
+        })));
+    });
+    tbl.append(tb);
+    tblBox.append(el("div", { class: "card", style: "padding:6px 10px" }, tbl));
+  }
+  Object.values(cbs).forEach(cb => cb.addEventListener("change", renderTable));
+  renderTable();
+}
+
+// ---------------------------------------------------------------- router
+const routes = [
+  [/^#?\/?$/, viewDashboard],
+  [/^#\/tests\/?$/, viewTests],
+  [/^#\/tests\/new$/, viewTestNew],
+  [/^#\/test\/([^/]+)$/, m => viewTestDetail(decodeURIComponent(m[1]))],
+  [/^#\/launch/, viewLaunch],
+  [/^#\/runs\/?$/, viewRuns],
+  [/^#\/run\/([a-f0-9]+)$/, m => viewRunDetail(m[1])],
+  [/^#\/review\/?$/, viewReview],
+  [/^#\/compare/, viewCompare],
+];
+
+async function route() {
+  if (routeCleanup) { try { routeCleanup(); } catch {} routeCleanup = null; }
+  const h = location.hash || "#/";
+  for (const [re, fn] of routes) {
+    const m = h.match(re);
+    if (m) { await fn(m); refreshReviewBadge(); return; }
+  }
+  viewDashboard();
+}
+
+window.addEventListener("hashchange", route);
+checkOllama();
+route();

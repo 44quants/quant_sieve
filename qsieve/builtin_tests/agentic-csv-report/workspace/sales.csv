@@ -1,0 +1,11 @@
+order_id,product,qty,unit_price
+1,hammer,2,49.99
+2,nails,10,4.50
+3,hammer,1,49.99
+4,screwdriver,3,19.90
+5,nails,5,4.50
+6,drill,1,199.00
+7,screwdriver,2,19.90
+8,drill,2,199.00
+9,nails,20,4.50
+10,hammer,1,49.99

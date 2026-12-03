@@ -1,0 +1,66 @@
+id: pl-tlumaczenie
+name: "Tłumaczenie EN→PL"
+description: >
+  Tłumaczenie z angielskiego na polski z zachowaniem rejestru.
+  Auto-grader sprawdza kluczowe wybory leksykalne; ocena końcowa —
+  człowiek w Review.
+category: polish/tlumaczenie
+tags: [polish, translation, human-review]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 240
+cases:
+  - id: committee-decision
+    prompt: |
+      Przetłumacz na polski, zachowując formalny rejestr:
+      „The committee postponed the decision until further notice."
+      Odpowiedz tylko tłumaczeniem.
+    grader:
+      kind: multi
+      graders:
+        - kind: regex
+          pattern: "(odłoż|przełoż|przesu(n|nę)|wstrzyma)"
+          weight: 0.4
+        - kind: manual
+          rubric: |
+            Oceń 0-100: poprawność leksykalna (komitet/komisja, decyzja,
+            do odwołania / do dalszego powiadomienia), rejestr formalny,
+            naturalna polszczyzna.
+          weight: 0.6
+  - id: form-office
+    prompt: |
+      Przetłumacz na polski:
+      „Please return the signed form to the office by Friday."
+      Odpowiedz tylko tłumaczeniem.
+    grader:
+      kind: multi
+      graders:
+        - kind: regex
+          pattern: "(do piątku|w piątek|do dnia piątkowego|piątku)"
+          weight: 0.3
+        - kind: regex
+          pattern: "(formularz|druk)"
+          weight: 0.2
+        - kind: manual
+          rubric: "Oceń 0-100: pełna wierność treści, naturalna polszczyzna."
+          weight: 0.5
+  - id: regret-letter
+    prompt: |
+      Przetłumacz na polski, zachowując rejestr oficjalnego pisma:
+      „We regret to inform you that your application has been rejected."
+      Odpowiedz tylko tłumaczeniem.
+    grader:
+      kind: multi
+      graders:
+        - kind: regex
+          pattern: "(odrzuc|odmow|niepowodzeniem|negatywnie)"
+          weight: 0.4
+        - kind: manual
+          rubric: |
+            Oceń 0-100: rejestr pisma urzędowego („z przykrością
+            informujemy"), poprawne oddanie „regret", wierność treści.
+          weight: 0.6

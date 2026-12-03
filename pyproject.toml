@@ -1,0 +1,29 @@
+[project]
+name = "quantsieve"
+version = "0.1.0"
+description = "Benchmark harness for small local LLMs — Ollama & OpenCode runners, YAML-defined tests, vanilla JS web UI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+    "typer>=0.12",
+    "rich>=13.7",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+qsieve = "qsieve.cli:app"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["qsieve"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]

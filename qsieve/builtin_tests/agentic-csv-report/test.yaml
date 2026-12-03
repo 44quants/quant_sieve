@@ -1,0 +1,32 @@
+id: agentic-csv-report
+name: "CSV → JSON report script"
+description: >
+  OpenCode agentic task: given sales.csv, write report.py that produces
+  summary.json with total revenue, order count and the top product by
+  revenue. Verifier runs the script and checks the JSON fields.
+category: agentic/coding
+tags: [agentic, python, data]
+runner: opencode
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 16384
+  timeout_s: 900
+cases:
+  - id: write-report
+    prompt: |
+      This directory contains `sales.csv` with columns:
+      order_id,product,qty,unit_price
+
+      Write a script `report.py` that reads sales.csv and writes
+      `summary.json` with EXACTLY these keys:
+        "total_revenue"  — sum of qty*unit_price over all rows (number)
+        "orders"         — number of data rows (integer)
+        "top_product"    — product name with highest total revenue (string)
+
+      Run the script so that summary.json is created. Do not ask
+      questions — complete the task autonomously.
+    grader:
+      kind: verify_script
+      script: verify.sh

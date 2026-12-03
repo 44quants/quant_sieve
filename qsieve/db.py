@@ -1,0 +1,249 @@
+"""SQLite storage for runs and case results.
+
+Schema is versioned via PRAGMA user_version. Final score convention:
+  score_final = COALESCE(score_human, score_auto)
+i.e. a human review always overrides the deterministic grader.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    seed INTEGER NOT NULL DEFAULT 42,
+    options_json TEXT NOT NULL DEFAULT '{}',
+    model_meta_json TEXT NOT NULL DEFAULT '{}',
+    hardware TEXT NOT NULL DEFAULT '',
+    test_ids_json TEXT NOT NULL DEFAULT '[]',
+    n_cases INTEGER NOT NULL DEFAULT 0,
+    n_done INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS case_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    test_id TEXT NOT NULL,
+    case_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    prompt_rendered TEXT NOT NULL DEFAULT '',
+    params_json TEXT NOT NULL DEFAULT '{}',
+    system TEXT,
+    response TEXT NOT NULL DEFAULT '',
+    score_auto REAL,
+    score_human REAL,
+    human_note TEXT,
+    grader_detail_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT,
+    ttft_ms INTEGER,
+    duration_ms INTEGER,
+    tps REAL,
+    prompt_tokens INTEGER,
+    eval_tokens INTEGER,
+    transcript_json TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE(run_id, test_id, case_id)
+);
+CREATE INDEX IF NOT EXISTS idx_cases_run ON case_results(run_id);
+CREATE INDEX IF NOT EXISTS idx_cases_test ON case_results(test_id);
+CREATE INDEX IF NOT EXISTS idx_cases_review ON case_results(status) WHERE status = 'needs_review';
+"""
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+class DB:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON")
+        self._lock = threading.Lock()
+        with self._lock:
+            self._conn.executescript(SCHEMA)
+            self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            self._conn.commit()
+
+    def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
+        with self._lock:
+            return self._conn.execute(sql, args).fetchall()
+
+    def _one(self, sql: str, args: tuple = ()) -> sqlite3.Row | None:
+        with self._lock:
+            return self._conn.execute(sql, args).fetchone()
+
+    def _x(self, sql: str, args: tuple = ()) -> int:
+        with self._lock:
+            cur = self._conn.execute(sql, args)
+            self._conn.commit()
+            return cur.rowcount
+
+    # ------------------------------------------------------------ runs
+
+    def create_run(
+        self,
+        model: str,
+        test_ids: list[str],
+        n_cases: int,
+        seed: int,
+        options: dict[str, Any],
+        model_meta: dict[str, Any] | None = None,
+        hardware: str = "",
+    ) -> str:
+        rid = uuid.uuid4().hex[:12]
+        self._x(
+            """INSERT INTO runs (id, model, status, created_at, seed, options_json,
+                                 model_meta_json, hardware, test_ids_json, n_cases)
+               VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                rid,
+                model,
+                _now(),
+                seed,
+                json.dumps(options),
+                json.dumps(model_meta or {}),
+                hardware,
+                json.dumps(test_ids),
+                n_cases,
+            ),
+        )
+        return rid
+
+    def set_run_status(self, run_id: str, status: str, *, started: bool = False, finished: bool = False) -> None:
+        sets = ["status = ?"]
+        args: list[Any] = [status]
+        if started:
+            sets.append("started_at = ?")
+            args.append(_now())
+        if finished:
+            sets.append("finished_at = ?")
+            args.append(_now())
+        args.append(run_id)
+        self._x(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", tuple(args))
+
+    def bump_done(self, run_id: str) -> None:
+        self._x("UPDATE runs SET n_done = n_done + 1 WHERE id = ?", (run_id,))
+
+    def get_run(self, run_id: str) -> dict | None:
+        row = self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
+        return dict(row) if row else None
+
+    def list_runs(self, limit: int = 100) -> list[dict]:
+        rows = self._q("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ cases
+
+    def add_case(self, run_id: str, test_id: str, case_id: str) -> None:
+        self._x(
+            """INSERT OR IGNORE INTO case_results (run_id, test_id, case_id, status, created_at)
+               VALUES (?, ?, ?, 'pending', ?)""",
+            (run_id, test_id, case_id, _now()),
+        )
+
+    def update_case(self, run_id: str, test_id: str, case_id: str, **fields: Any) -> None:
+        sets, args = [], []
+        for k, v in fields.items():
+            if isinstance(v, (dict, list)):
+                v = json.dumps(v, ensure_ascii=False)
+            sets.append(f"{k} = ?")
+            args.append(v)
+        args += [run_id, test_id, case_id]
+        self._x(
+            f"UPDATE case_results SET {', '.join(sets)} WHERE run_id = ? AND test_id = ? AND case_id = ?",
+            tuple(args),
+        )
+
+    def get_cases(self, run_id: str) -> list[dict]:
+        rows = self._q(
+            "SELECT * FROM case_results WHERE run_id = ? ORDER BY id", (run_id,)
+        )
+        return [dict(r) for r in rows]
+
+    def get_case(self, result_id: int) -> dict | None:
+        row = self._one("SELECT * FROM case_results WHERE id = ?", (result_id,))
+        return dict(row) if row else None
+
+    def review_queue(self, limit: int = 200) -> list[dict]:
+        rows = self._q(
+            """SELECT c.*, r.model FROM case_results c
+               JOIN runs r ON r.id = c.run_id
+               WHERE c.status = 'needs_review'
+               ORDER BY c.run_id DESC, c.id LIMIT ?""",
+            (limit,),
+        )
+        return [dict(r) for r in rows]
+
+    def set_human_score(self, result_id: int, score: float, note: str | None = None) -> None:
+        self._x(
+            "UPDATE case_results SET score_human = ?, human_note = ?, status = 'scored' WHERE id = ?",
+            (max(0.0, min(100.0, float(score))), note, result_id),
+        )
+
+    def run_pending(self, run_id: str) -> bool:
+        row = self._one(
+            "SELECT COUNT(*) AS n FROM case_results WHERE run_id = ? AND status IN ('pending','running')",
+            (run_id,),
+        )
+        return bool(row and row["n"])
+
+    # ------------------------------------------------------------ leaderboard
+
+    def leaderboard(self) -> list[dict]:
+        """Latest run per (model, test); mean final score per case group."""
+        rows = self._q(
+            """
+            WITH latest AS (
+                SELECT c.test_id, r.model, MAX(r.created_at) AS latest_ts
+                FROM case_results c JOIN runs r ON r.id = c.run_id
+                WHERE r.status = 'completed'
+                GROUP BY c.test_id, r.model
+            )
+            SELECT c.test_id, r.model, r.model_meta_json,
+                   AVG(COALESCE(c.score_human, c.score_auto)) AS score,
+                   COUNT(*) AS n,
+                   SUM(CASE WHEN COALESCE(c.score_human, c.score_auto) IS NULL
+                            OR c.status = 'needs_review' THEN 1 ELSE 0 END) AS pending
+            FROM case_results c
+            JOIN runs r ON r.id = c.run_id
+            JOIN latest l ON l.test_id = c.test_id AND l.model = r.model AND l.latest_ts = r.created_at
+            WHERE r.status = 'completed'
+            GROUP BY c.test_id, r.model
+            """
+        )
+        return [dict(r) for r in rows]
+
+    def model_scores(self, model: str) -> list[dict]:
+        rows = self._q(
+            """SELECT c.test_id, c.case_id, c.score_auto, c.score_human, c.status,
+                      r.created_at
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE r.model = ? AND r.status = 'completed'
+               ORDER BY c.test_id, c.case_id, r.created_at""",
+            (model,),
+        )
+        return [dict(r) for r in rows]
+
+    def distinct_models(self) -> list[dict]:
+        rows = self._q(
+            """SELECT model, model_meta_json, COUNT(DISTINCT id) AS runs, MAX(created_at) AS last
+               FROM runs WHERE status = 'completed'
+               GROUP BY model ORDER BY last DESC"""
+        )
+        return [dict(r) for r in rows]

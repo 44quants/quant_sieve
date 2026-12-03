@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QuantSieve</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>◈</text></svg>">
+</head>
+<body>
+<nav>
+  <a class="brand" href="#/">◈ QuantSieve</a>
+  <a href="#/" data-nav="dash">Dashboard</a>
+  <a href="#/tests" data-nav="tests">Tests</a>
+  <a href="#/launch" data-nav="launch">Launch</a>
+  <a href="#/runs" data-nav="runs">Runs</a>
+  <a href="#/review" data-nav="review">Review <span id="review-badge" class="badge hidden"></span></a>
+  <a href="#/compare" data-nav="compare">Compare</a>
+  <span class="nav-right" id="ollama-status" title="Ollama"></span>
+</nav>
+<main id="app"><div class="loading">loading…</div></main>
+<script src="/app.js"></script>
+</body>
+</html>

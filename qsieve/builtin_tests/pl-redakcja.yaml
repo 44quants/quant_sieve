@@ -1,0 +1,71 @@
+id: pl-redakcja
+name: "Redakcja tekstu potocznego"
+description: >
+  Przeredagowanie tekstu w rejestrze potocznym na formalną polszczyznę.
+  Auto-grader sprawdza usunięcie kolokwializmów; jakość końcową ocenia
+  człowiek.
+category: polish/redakcja
+tags: [polish, editing, register, human-review]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 300
+cases:
+  - id: mail-do-urzedu
+    prompt: |
+      Przeredaguj poniższy tekst tak, aby nadawał się jako oficjalna
+      wiadomość do urzędu. Zachowaj wszystkie informacje merytoryczne.
+      Odpowiedz tylko przeredagowanym tekstem.
+
+      „hej, w sprawie tej mojej sprawy z podatkiem to już 3 tygodnie
+      czekam i nic, kolo powiedział że u nich załatwili to w tydzień,
+      więc może się wreszcie ogarnijcie bo mi termin ucieka,
+      pozdro, Krysiek"
+    grader:
+      kind: multi
+      graders:
+        - kind: contains
+          forbidden: [hej, kolo, ogarnijcie, pozdro]
+          weight: 0.3
+        - kind: regex
+          pattern: "(Szanown|uprzejmie|proszę)"
+          weight: 0.2
+        - kind: manual
+          rubric: |
+            Oceń 0-100:
+            - 30: formalny rejestr, zero kolokwializmów
+            - 30: zachowana treść (podatek, 3 tygodnie oczekiwania,
+              porównanie do innego urzędu, presja terminu)
+            - 25: poprawna polszczyzna urzędowa
+            - 15: forma listu (zwrot, zakończenie)
+          weight: 0.5
+  - id: notatka-sluzbowa
+    prompt: |
+      Przeredaguj notatkę na komunikatorze służbowym na oficjalną
+      notatkę służbową. Zachowaj fakty. Odpowiedz tylko treścią notatki.
+
+      „szefie, drukarka na 2 pietrze znowu padła, serwis byl w zeszlym
+      tygodniu i niby naprawil, ale dziś znowu nie drukuje wcale,
+      ludzie latają na parter i stoi kolejka, trzeba cos z tym zrobic
+      bo raportów nie wydrukujemy na piątek"
+    grader:
+      kind: multi
+      graders:
+        - kind: contains
+          forbidden: [szefie, padła, niby, cos]
+          weight: 0.3
+        - kind: regex
+          pattern: "(informuję|zgłaszam|uprzejmie|proszę)"
+          weight: 0.2
+        - kind: manual
+          rubric: |
+            Oceń 0-100:
+            - 30: formalny rejestr
+            - 30: zachowane fakty (drukarka na II piętrze, niedawny serwis,
+              brak działania, kolejki na parterze, raporty na piątek)
+            - 25: poprawność językowa
+            - 15: forma notatki służbowej
+          weight: 0.5

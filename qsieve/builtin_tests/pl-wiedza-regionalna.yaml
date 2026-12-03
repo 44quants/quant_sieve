@@ -1,0 +1,66 @@
+id: pl-wiedza-regionalna
+name: "Wiedza regionalna o Polsce"
+description: >
+  Fakty administracyjne, geograficzne i instytucjonalne o Polsce.
+  Krótkie odpowiedzi, grading deterministyczny.
+category: polish/wiedza
+tags: [polish, knowledge, regional]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 180
+cases:
+  - id: stolica-podlaskie
+    prompt: |
+      Jaka jest stolica województwa podlaskiego?
+      Odpowiedz wyłącznie nazwą miasta.
+    grader:
+      kind: exact
+      expected: Białystok
+  - id: liczba-wojewodztw
+    prompt: |
+      Ile województw ma Polska? Odpowiedz wyłącznie liczbą.
+    grader:
+      kind: numeric
+      expected: 16
+      rel_tolerance: 0
+  - id: najdluzsza-rzeka
+    prompt: |
+      Jaka jest najdłuższa rzeka w całości przepływająca przez Polskę?
+      Odpowiedz wyłącznie nazwą rzeki.
+    grader:
+      kind: exact
+      expected: Wisła
+  - id: nfz
+    prompt: |
+      Rozwiń skrót NFZ (polska instytucja). Odpowiedz tylko pełną nazwą.
+    grader:
+      kind: contains
+      terms: ["Narodowy Fundusz Zdrowia"]
+      ignore_case: true
+  - id: kujawsko-pomorskie
+    prompt: |
+      Województwo kujawsko-pomorskie ma dwie stolice — wymień jedną z nich.
+      Odpowiedz wyłącznie nazwą miasta.
+    grader:
+      kind: regex
+      pattern: "^(Bydgoszcz|Toruń)$"
+      ignore_case: false
+      full: true
+  - id: gmina-podstawa
+    prompt: |
+      Jednym zdaniem: jaką jednostką podziału terytorialnego jest gmina
+      w polskim samorządzie?
+    grader:
+      kind: regex
+      pattern: "podstawow"
+  - id: stolica-warminsko
+    prompt: |
+      Jaka jest stolica województwa warmińsko-mazurskiego?
+      Odpowiedz wyłącznie nazwą miasta.
+    grader:
+      kind: exact
+      expected: Olsztyn

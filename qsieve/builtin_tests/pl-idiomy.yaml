@@ -1,0 +1,50 @@
+id: pl-idiomy
+name: "Idiomy i przysłowia"
+description: >
+  Zrozumienie polskich idiomów — model musi wyjaśnić znaczenie frazeologizmu.
+  Grader regex sprawdza obecność kluczowych synonimów znaczenia.
+category: polish/idiomy
+tags: [polish, idioms, semantics]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 180
+cases:
+  - id: muchy-w-nosie
+    prompt: |
+      Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „mieć muchy w nosie".
+      Odpowiedz tylko definicją.
+    grader:
+      kind: regex
+      pattern: "(złośc|zdenerwow|poirytow|wściek|gniew|drażn|naburmusz|obraz)"
+  - id: groch-o-sciane
+    prompt: |
+      Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „rzucać grochem o ścianę".
+      Odpowiedz tylko definicją.
+    grader:
+      kind: regex
+      pattern: "(bezskutecz|bez rezultat|na marne|próżn|bezcelow|nie skutkuje|nic nie daje)"
+  - id: zablocki
+    prompt: |
+      Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „wyjść jak Zabłocki
+      na mydle". Odpowiedz tylko definicją.
+    grader:
+      kind: regex
+      pattern: "(strat|przegra|strac|nic nie (zysk|zarab|osiąg)|zamiast (zysk|zarab))"
+  - id: dolki
+    prompt: |
+      Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „kopać komuś dołki".
+      Odpowiedz tylko definicją.
+    grader:
+      kind: regex
+      pattern: "(szkodz|krzywd|podkopywa|zaszkodz|przeszkadza|dokucza)"
+  - id: wilk-z-lasu
+    prompt: |
+      Wyjaśnij w jednym zdaniu, co znaczy przestrogę „nie wywołuj wilka
+      z lasu". Odpowiedz tylko definicją.
+    grader:
+      kind: regex
+      pattern: "(nie kusić losu|nie narzekać zawczasu|ostrzeż|przestrog|nie sprowadz|nie wzywać|chwalić dzień przed zachodem|nie mówić o tym, co dobre)"

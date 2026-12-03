@@ -1,0 +1,30 @@
+id: agentic-unittest-fix
+name: "Fix buggy geometry module"
+description: >
+  OpenCode agentic task: a Python module with deliberately buggy functions
+  and a unittest suite describing correct behavior. The agent must fix
+  geometry.py. The verifier imports the module directly (independent of
+  the test file, which the agent could otherwise tamper with) and reports
+  a fractional score.
+category: agentic/coding
+tags: [agentic, python, debugging]
+runner: opencode
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 16384
+  timeout_s: 900
+cases:
+  - id: fix-geometry
+    prompt: |
+      You are working in a directory containing `geometry.py` (a buggy
+      module) and `test_geometry.py` (a unittest suite that describes the
+      CORRECT behavior).
+
+      Task: fix `geometry.py` so that `python3 -m unittest -v` passes.
+      Do NOT modify `test_geometry.py`. Work autonomously — do not ask
+      questions, just make the changes.
+    grader:
+      kind: verify_script
+      script: verify.sh

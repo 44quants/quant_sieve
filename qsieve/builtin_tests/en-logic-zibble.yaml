@@ -1,0 +1,94 @@
+id: en-logic-zibble
+name: "The Zibble game"
+description: >
+  Reasoning inside an invented game. All rules are given in the prompt, so no
+  training-data knowledge can leak in — only in-context rule following is
+  measured. Deterministic answers, exact match.
+category: english/logic
+tags: [logic, novel-rules, anti-contamination]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 240
+cases:
+  - id: rules-basic-1
+    prompt: |
+      The game of Zibble uses three tokens: ember, frost and thorn.
+      Rules:
+      - ember beats frost
+      - frost beats thorn
+      - thorn beats ember
+      - if both players show the same token, the round is a draw
+
+      Anna shows ember. Ben shows frost. Who wins?
+      Answer with exactly one word: anna, ben, or draw.
+    grader:
+      kind: exact
+      expected: anna
+  - id: rules-basic-2
+    prompt: |
+      The game of Zibble uses three tokens: ember, frost and thorn.
+      Rules:
+      - ember beats frost
+      - frost beats thorn
+      - thorn beats ember
+      - if both players show the same token, the round is a draw
+
+      Anna shows thorn. Ben shows frost. Who wins?
+      Answer with exactly one word: anna, ben, or draw.
+    grader:
+      kind: exact
+      expected: ben
+  - id: inverted-round
+    prompt: |
+      The game of Zibble uses three tokens: ember, frost and thorn.
+      Rules:
+      - ember beats frost
+      - frost beats thorn
+      - thorn beats ember
+      - if both players show the same token, the round is a draw
+      - in an INVERTED round, the losing token wins instead
+
+      In an inverted round, Anna shows ember and Ben shows frost. Who wins?
+      Answer with exactly one word: anna, ben, or draw.
+    grader:
+      kind: exact
+      expected: ben
+  - id: chain-count
+    prompt: |
+      The game of Zibble uses three tokens: ember, frost and thorn.
+      Rules:
+      - ember beats frost
+      - frost beats thorn
+      - thorn beats ember
+      - if both players show the same token, the round is a draw
+
+      Anna plays five rounds in a row against Ben.
+      Round 1: Anna ember, Ben frost.
+      Round 2: Anna frost, Ben frost.
+      Round 3: Anna thorn, Ben ember.
+      Round 4: Anna frost, Ben thorn.
+      Round 5: Anna ember, Ben thorn.
+      How many rounds did Anna win? Answer with a single number.
+    grader:
+      kind: exact
+      expected: "3"
+  - id: crowned-player
+    prompt: |
+      The game of Zibble uses three tokens: ember, frost and thorn.
+      Rules:
+      - ember beats frost
+      - frost beats thorn
+      - thorn beats ember
+      - if both players show the same token, the player holding the crown wins
+      - the crown changes hands only after a draw
+
+      Ben holds the crown. Round 1: Anna frost, Ben frost. Round 2: Anna ember, Ben ember.
+      Who wins round 2?
+      Answer with exactly one word: anna, ben, or draw.
+    grader:
+      kind: exact
+      expected: anna

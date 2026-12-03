@@ -1,0 +1,58 @@
+id: pl-odmiana
+name: "Odmiana przez przypadki"
+description: >
+  Deklinacja polska — odmiana rzeczowników i przymiotników przez przypadki.
+  Krótka odpowiedź wymagana, grader sprawdza dokładną formę.
+category: polish/gramatyka
+tags: [polish, declension, grammar]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 180
+cases:
+  - id: dopelniacz-trawa
+    prompt: |
+      Odmień wyrażenie „zielona trawa" w dopełniaczu (kogo? czego?).
+      Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
+    grader:
+      kind: exact
+      expected: zielonej trawy
+  - id: narzednik-student
+    prompt: |
+      Odmień wyrażenie „młody student" w narzędniku (z kim? z czym?).
+      Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
+    grader:
+      kind: exact
+      expected: młodym studentem
+  - id: celownik-dom
+    prompt: |
+      Odmień wyrażenie „stary dom" w celowniku (komu? czemu?).
+      Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
+    grader:
+      kind: exact
+      expected: staremu domowi
+  - id: miejscownik-gora
+    prompt: |
+      Odmień wyrażenie „wysoka góra" w miejscowniku (o kim? o czym?).
+      Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
+    grader:
+      kind: exact
+      expected: wysokiej górze
+  - id: liczba-mnoga
+    prompt: |
+      Podaj liczbę mnogą wyrażenia „nowe krzesło" w mianowniku.
+      Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza.
+    grader:
+      kind: exact
+      expected: nowe krzesła
+  - id: liczebnik-dwie
+    prompt: |
+      Która forma jest poprawna: „z dwiema dziewczynami" czy „z dwoma
+      dziewczynami"? Odpowiedz WYŁĄCZNIE poprawnym pełnym wyrażeniem.
+    grader:
+      kind: regex
+      pattern: "dwiema dziewczynami"
+      ignore_case: true

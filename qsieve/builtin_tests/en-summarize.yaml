@@ -1,0 +1,68 @@
+id: en-summarize
+name: "Summarize a fresh article"
+description: >
+  Summarization of a freshly written article (fictional event, not in any
+  training corpus). Auto-checked for coverage of key facts; overall quality
+  is scored by a human reviewer in the Review queue.
+category: english/summarization
+tags: [summarization, human-review]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 300
+cases:
+  - id: ferry-article
+    prompt: |
+      Summarize the following article in at most three sentences.
+
+      ARTICLE:
+      The coastal town of Marsk, population 2,400, has voted to retire its
+      diesel ferry after forty-two years of service. The vessel, Skarv II,
+      made its final crossing to the island of Oeholm on Sunday, carrying
+      136 passengers — the most it has carried in a single trip this decade.
+
+      The town council voted 6–3 in favor of replacing the ferry with a
+      battery-electric catamaran currently being built at a shipyard in
+      Bergen. The new boat, which has not yet been named, is expected to
+      enter service in March 2027 and will cut the 55-minute crossing time
+      roughly in half.
+
+      Not everyone welcomed the decision. Skarv II's longtime captain,
+      Reidun Falck, told reporters she considered the retirement "premature"
+      and argued the hull had "another ten winters in it". A petition to
+      keep the old ferry as a reserve vessel gathered 311 signatures but was
+      rejected by the council, which cited annual maintenance costs of
+      1.9 million kroner.
+
+      During the farewell crossing, passengers were served complimentary
+      coffee and cardamom buns, and several residents threw flower wreaths
+      into the harbor as the boat pulled away. The council says the diesel
+      ferry will be auctioned next spring, with proceeds funding a small
+      maritime museum exhibit about Skarv II's service history.
+
+      END OF ARTICLE.
+      Write only the summary, no preamble.
+    grader:
+      kind: multi
+      graders:
+        - kind: contains
+          terms: [ferry]
+          weight: 0.3
+        - kind: manual
+          rubric: |
+            Score 0-100:
+            - 40: captures that the old diesel ferry is being retired/replaced
+            - 20: mentions the replacement is electric (and/or ~2027 timeline)
+            - 20: notes there was opposition/controversy (captain, petition)
+            - 10: factual — no invented details
+            - 10: within the 3-sentence limit, fluent English
+          reference: |
+            The town of Marsk voted to retire its 42-year-old diesel ferry
+            Skarv II and replace it with a battery-electric catamaran due in
+            2027. Despite objections from the ferry's captain and a rejected
+            resident petition, the council will auction the vessel to fund a
+            maritime museum exhibit.
+          weight: 0.7

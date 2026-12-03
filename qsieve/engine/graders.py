@@ -1,0 +1,263 @@
+"""Deterministic graders + manual-review routing.
+
+Every grader returns a GradeResult:
+  score in [0,1]  -> auto-scored
+  score None      -> needs human review (kind=manual, or multi containing manual)
+
+verify_script runs an external script inside the case workspace — it is the
+primary grader for OpenCode agentic tests (pytest exits 0, output matches...).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ..spec import GraderSpec, safe_eval_expr
+
+_NUM_RE = re.compile(r"-?\d[\d\s]*(?:[.,]\d+)?")
+_JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
+_JSON_ARR_RE = re.compile(r"\[.*\]", re.DOTALL)
+
+
+@dataclass
+class GradeContext:
+    workspace: Path | None = None          # dir the verify_script runs in
+    test_dir: Path | None = None           # for resolving script paths
+    timeout_s: int = 120
+    params: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class GradeResult:
+    score: float | None
+    needs_review: bool = False
+    detail: dict[str, Any] = field(default_factory=dict)
+
+
+def grader_needs_review(grader: GraderSpec) -> bool:
+    if grader.kind == "manual":
+        return True
+    return any(grader_needs_review(g) for g in grader.graders)
+
+
+def grade(grader: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    fn = _GRADERS.get(grader.kind)
+    if fn is None:
+        return GradeResult(score=None, needs_review=True, detail={"error": f"unknown grader {grader.kind}"})
+    try:
+        return fn(grader, response, ctx)
+    except Exception as e:
+        return GradeResult(score=None, needs_review=True, detail={"error": f"grader crashed: {e}"})
+
+
+# ---------------------------------------------------------------- helpers
+
+def _norm(s: str, ignore_case: bool, strip: bool, norm_ws: bool) -> str:
+    if strip:
+        s = s.strip()
+    if norm_ws:
+        s = re.sub(r"\s+", " ", s)
+    if ignore_case:
+        s = s.casefold()
+    return s
+
+
+def _extract_numbers(text: str) -> list[float]:
+    out = []
+    for m in _NUM_RE.finditer(text):
+        raw = m.group(0).replace(" ", "").replace(",", ".")
+        try:
+            out.append(float(raw))
+        except ValueError:
+            pass
+    return out
+
+
+def _extract_json(text: str) -> Any | None:
+    text = text.strip()
+    # code fence first
+    fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
+    candidates = [fence.group(1)] if fence else []
+    candidates.append(text)
+    mobj = _JSON_OBJ_RE.search(text)
+    marr = _JSON_ARR_RE.search(text)
+    if mobj:
+        candidates.append(mobj.group(0))
+    if marr:
+        candidates.append(marr.group(0))
+    for c in candidates:
+        try:
+            return json.loads(c)
+        except (json.JSONDecodeError, TypeError):
+            continue
+    return None
+
+
+# ---------------------------------------------------------------- graders
+
+def _g_exact(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    o = g.options
+    ic, st, nw = bool(o.get("ignore_case", True)), bool(o.get("strip", True)), bool(o.get("normalize_ws", True))
+    expected = str(o.get("expected", ""))
+    got_n, exp_n = _norm(response, ic, st, nw), _norm(expected, ic, st, nw)
+    ok = got_n == exp_n
+    return GradeResult(score=1.0 if ok else 0.0, detail={"expected": expected, "match": ok})
+
+
+def _g_contains(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    o = g.options
+    terms = [str(t) for t in o.get("terms", [])]
+    ic = bool(o.get("ignore_case", True))
+    require_all = bool(o.get("require_all", False))
+    banned = [str(t) for t in o.get("forbidden", [])]
+    hay = response.casefold() if ic else response
+    hits = [t for t in terms if (t.casefold() if ic else t) in hay]
+    bad = [t for t in banned if (t.casefold() if ic else t) in hay]
+    frac = len(hits) / len(terms) if terms else 1.0
+    score = frac
+    if require_all:
+        score = 1.0 if len(hits) == len(terms) else 0.0
+    if bad:
+        score *= 0.0 if bool(o.get("forbidden_zero", True)) else 1.0
+    return GradeResult(score=round(score, 4), detail={"terms": terms, "found": hits, "forbidden_hit": bad})
+
+
+def _g_regex(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    o = g.options
+    pattern = str(o.get("pattern", ".*"))
+    flags = re.IGNORECASE if o.get("ignore_case", True) else 0
+    flags |= re.DOTALL if o.get("dotall", False) else 0
+    flags |= re.MULTILINE if o.get("multiline", False) else 0
+    rx = re.compile(pattern, flags)
+    ok = bool(rx.fullmatch(response.strip()) if o.get("full") else rx.search(response))
+    return GradeResult(score=1.0 if ok else 0.0, detail={"pattern": pattern, "match": ok})
+
+
+def _g_json(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    o = g.options
+    data = _extract_json(response)
+    if data is None:
+        return GradeResult(score=0.0, detail={"error": "no JSON found in response"})
+    checks: list[bool] = []
+    required = [str(k) for k in o.get("required", [])]
+    if required:
+        if isinstance(data, dict):
+            checks.extend(k in data for k in required)
+        else:
+            checks = [False] * len(required)
+    fields = o.get("fields", {}) or {}
+    if isinstance(fields, dict):
+        for k, want in fields.items():
+            got = data.get(k) if isinstance(data, dict) else None
+            checks.append(got == want)
+    is_type = o.get("type")
+    if is_type == "object":
+        checks.append(isinstance(data, dict))
+    elif is_type == "array":
+        checks.append(isinstance(data, list))
+    score = sum(checks) / len(checks) if checks else 1.0
+    return GradeResult(score=round(score, 4), detail={"parsed": data, "checks_passed": sum(checks), "checks_total": len(checks)})
+
+
+def _g_numeric(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    o = g.options
+    if "expr" in o:
+        expected = safe_eval_expr(str(o["expr"]), ctx.params)
+    elif "expected" in o:
+        expected = float(o["expected"])
+    else:
+        return GradeResult(score=None, needs_review=True, detail={"error": "numeric grader needs 'expected' or 'expr'"})
+    nums = _extract_numbers(response)
+    if not nums:
+        return GradeResult(score=0.0, detail={"expected": expected, "found": None})
+    got = nums[-1]  # last number in the response is the answer
+    abs_tol = o.get("abs_tolerance")
+    rel_tol = float(o.get("rel_tolerance", 0.01))
+    tol = abs_tol if abs_tol is not None else abs(expected) * rel_tol
+    ok = abs(got - expected) <= max(float(tol), 1e-9)
+    return GradeResult(score=1.0 if ok else 0.0, detail={"expected": expected, "found": got, "tolerance": tol})
+
+
+def _g_verify_script(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    o = g.options
+    workdir = ctx.workspace or tempfile.mkdtemp(prefix="qsieve-verify-")
+    env = dict(os.environ)
+    env["QSIEVE_WORKSPACE"] = str(workdir)
+    if ctx.test_dir:
+        env["QSIEVE_TEST_DIR"] = str(ctx.test_dir)
+    resp_file = Path(workdir) / ".qsieve_response.txt"
+    resp_file.write_text(response, encoding="utf-8")
+    env["QSIEVE_RESPONSE_FILE"] = str(resp_file)
+
+    script = o.get("script")
+    command = o.get("command")
+    if script:
+        sp = (ctx.test_dir or Path(".")) / str(script)
+        if not sp.is_file():
+            return GradeResult(score=None, needs_review=True, detail={"error": f"verify script '{script}' not found"})
+        cmd = ["bash", str(sp)]
+    elif command:
+        cmd = ["bash", "-c", str(command)]
+    else:
+        return GradeResult(score=None, needs_review=True, detail={"error": "verify_script needs 'script' or 'command'"})
+
+    try:
+        proc = subprocess.run(
+            cmd, cwd=workdir, env=env, capture_output=True, text=True,
+            timeout=int(o.get("timeout_s", ctx.timeout_s)),
+        )
+    except subprocess.TimeoutExpired:
+        return GradeResult(score=0.0, detail={"error": "verify script timed out"})
+
+    detail = {"exit_code": proc.returncode, "stdout": proc.stdout[-4000:], "stderr": proc.stderr[-4000:]}
+    m = re.search(r"SCORE\s*=\s*([0-9]*\.?[0-9]+)", proc.stdout)
+    if m:
+        score = max(0.0, min(1.0, float(m.group(1))))
+        detail["score_source"] = "SCORE= line"
+        return GradeResult(score=score, detail=detail)
+    return GradeResult(score=1.0 if proc.returncode == 0 else 0.0, detail=detail)
+
+
+def _g_manual(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    return GradeResult(
+        score=None,
+        needs_review=True,
+        detail={"rubric": g.options.get("rubric", ""), "reference": g.options.get("reference", "")},
+    )
+
+
+def _g_multi(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
+    results: list[GradeResult] = []
+    weights: list[float] = []
+    for sub in g.graders:
+        results.append(grade(sub, response, ctx))
+        weights.append(float(sub.options.get("weight", 1.0)))
+    needs = any(r.needs_review for r in results)
+    total_w = sum(w for w, r in zip(weights, results) if r.score is not None)
+    auto = None
+    if total_w > 0:
+        auto = sum((r.score or 0.0) * w for w, r in zip(weights, results) if r.score is not None) / total_w
+    return GradeResult(
+        score=round(auto, 4) if auto is not None else None,
+        needs_review=needs,
+        detail={"subresults": [r.detail for r in results], "weights": weights},
+    )
+
+
+_GRADERS = {
+    "exact": _g_exact,
+    "contains": _g_contains,
+    "regex": _g_regex,
+    "json": _g_json,
+    "numeric": _g_numeric,
+    "verify_script": _g_verify_script,
+    "manual": _g_manual,
+    "multi": _g_multi,
+}

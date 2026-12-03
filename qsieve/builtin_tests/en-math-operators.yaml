@@ -1,0 +1,80 @@
+id: en-math-operators
+name: "Invented operators"
+description: >
+  Arithmetic with made-up operators defined in the prompt. Parameters are
+  seeded per run, so the numbers cannot be memorized. Grader evaluates the
+  expected value from the same parameters (numeric expr).
+category: english/math
+tags: [math, novel-rules, anti-contamination, seeded]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 240
+cases:
+  - id: star-op
+    params:
+      a: {type: int, min: 3, max: 12}
+      b: {type: int, min: 2, max: 9}
+    prompt: |
+      Define a new operation: x ★ y = 2x + y.
+      Compute {a} ★ {b}.
+      Show your working briefly, then on the last line write: ANSWER: <number>
+    grader:
+      kind: numeric
+      expr: "2*a + b"
+  - id: nested-ops
+    params:
+      a: {type: int, min: 2, max: 8}
+      b: {type: int, min: 3, max: 10}
+      c: {type: int, min: 1, max: 6}
+    prompt: |
+      Define two operations:
+        x ★ y = x + 3y
+        x ◆ y = x * y - 4
+      Compute ({a} ★ {b}) ◆ {c}.
+      Show your working briefly, then on the last line write: ANSWER: <number>
+    grader:
+      kind: numeric
+      expr: "(a + 3*b) * c - 4"
+  - id: precedence-trap
+    params:
+      a: {type: int, min: 30, max: 60}
+      b: {type: int, min: 5, max: 15}
+      c: {type: int, min: 2, max: 9}
+    prompt: |
+      In the number system Jex, all operators have EQUAL precedence and are
+      applied strictly RIGHT to left.
+      So in Jex, 10 - 3 - 1 = 10 - (3 - 1) = 8.
+      Compute in Jex: {a} - {b} - {c}
+      Show your working briefly, then on the last line write: ANSWER: <number>
+    grader:
+      kind: numeric
+      expr: "a - (b - c)"
+  - id: modworld
+    params:
+      a: {type: int, min: 20, max: 60}
+      b: {type: int, min: 5, max: 12}
+    prompt: |
+      In the world of Tick-7, clocks only have 7 hours: after hour 7 comes
+      hour 1 again. All arithmetic wraps around like clock time, except the
+      result 0 is written as 7.
+      Example: 5 + 4 = 2 in Tick-7.
+      Compute: {a} + {b} in Tick-7.
+      Show your working briefly, then on the last line write: ANSWER: <number>
+    grader:
+      kind: numeric
+      expr: "((a + b - 1) % 7) + 1"
+  - id: unit-conversion
+    params:
+      a: {type: int, min: 3, max: 10}
+    prompt: |
+      On planet Vex, 1 marl = 4 kips, and 1 kip = 3 zots.
+      A trader owes you {a} marls but pays entirely in zots.
+      How many zots is that?
+      Show your working briefly, then on the last line write: ANSWER: <number>
+    grader:
+      kind: numeric
+      expr: "a * 12"

@@ -1,0 +1,360 @@
+"""Test specification: loading, validation and rendering of YAML test definitions.
+
+Tests are plain YAML — the filesystem is the source of truth, never the DB.
+
+Two on-disk forms are supported:
+
+  tests/<id>.yaml              single-file test (prompt-based)
+  tests/<id>/test.yaml         test with assets (workspace/, verify scripts, docs)
+
+Grader kinds (all deterministic except 'manual', which creates a human
+review task in the UI):
+
+  exact, contains, regex, json, numeric, verify_script, manual, multi
+
+Cases may declare `params` — seeded template variables rendered into the
+prompt at run time (anti-contamination: fresh numbers every run). Rendered
+prompts and params are stored with results for reproducibility.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import string
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+GRADER_KINDS = {"exact", "contains", "regex", "json", "numeric", "verify_script", "manual", "multi"}
+RUNNERS = {"ollama", "opencode"}
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-_.]{0,63}$")
+
+DEFAULTS = {
+    "temperature": 0.0,
+    "seed": 42,
+    "num_ctx": 8192,
+    "timeout_s": 300,
+    "keep_alive": "10m",
+}
+
+
+class SpecError(Exception):
+    pass
+
+
+@dataclass
+class ParamSpec:
+    name: str
+    type: str  # "int" | "float" | "choice"
+    min: float | None = None
+    max: float | None = None
+    options: list[Any] = field(default_factory=list)
+
+
+@dataclass
+class GraderSpec:
+    kind: str
+    options: dict[str, Any] = field(default_factory=dict)
+    graders: list["GraderSpec"] = field(default_factory=list)  # for kind=multi
+
+
+@dataclass
+class CaseSpec:
+    id: str
+    prompt: str
+    system: str | None
+    params: list[ParamSpec]
+    grader: GraderSpec
+    weight: float
+    timeout_s: int | None = None
+    workspace_files: dict[str, str] = field(default_factory=dict)  # inline files for opencode
+
+
+@dataclass
+class TestSpec:
+    id: str
+    name: str
+    description: str
+    version: int
+    category: str
+    tags: list[str]
+    runner: str
+    defaults: dict[str, Any]
+    cases: list[CaseSpec]
+    weight: float
+    path: Path          # file the spec was loaded from
+    base_dir: Path      # dir for resolving assets (test dir, or file's parent)
+
+    @property
+    def workspace_dir(self) -> Path | None:
+        """Shared workspace assets — only for directory-form tests."""
+        if self.path.name == "test.yaml":
+            d = self.base_dir / "workspace"
+            if d.is_dir():
+                return d
+        return None
+
+
+# ---------------------------------------------------------------- loading
+
+def _err(errors: list[str], where: str, msg: str) -> None:
+    errors.append(f"{where}: {msg}")
+
+
+def _parse_params(raw: Any, errors: list[str], where: str) -> list[ParamSpec]:
+    out: list[ParamSpec] = []
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        _err(errors, where, "params must be a mapping of name -> spec")
+        return out
+    for name, spec in raw.items():
+        if not isinstance(spec, dict) or "type" not in spec:
+            _err(errors, where, f"param '{name}' must define type: int|float|choice")
+            continue
+        t = spec["type"]
+        if t in ("int", "float"):
+            if "min" not in spec or "max" not in spec:
+                _err(errors, where, f"param '{name}' ({t}) needs min and max")
+                continue
+            out.append(ParamSpec(name=name, type=t, min=spec["min"], max=spec["max"]))
+        elif t == "choice":
+            opts = spec.get("options")
+            if not opts:
+                _err(errors, where, f"param '{name}' (choice) needs non-empty options")
+                continue
+            out.append(ParamSpec(name=name, type=t, options=list(opts)))
+        else:
+            _err(errors, where, f"param '{name}': unknown type '{t}'")
+    return out
+
+
+def _parse_grader(raw: Any, errors: list[str], where: str) -> GraderSpec | None:
+    if not isinstance(raw, dict) or "kind" not in raw:
+        _err(errors, where, "grader must be a mapping with 'kind'")
+        return None
+    kind = raw["kind"]
+    if kind not in GRADER_KINDS:
+        _err(errors, where, f"unknown grader kind '{kind}' (known: {sorted(GRADER_KINDS)})")
+        return None
+    opts = {k: v for k, v in raw.items() if k not in ("kind", "graders")}
+    subs: list[GraderSpec] = []
+    if kind == "multi":
+        raw_subs = raw.get("graders")
+        if not isinstance(raw_subs, list) or not raw_subs:
+            _err(errors, where, "multi grader needs non-empty 'graders' list")
+            return None
+        for i, sub in enumerate(raw_subs):
+            g = _parse_grader(sub, errors, f"{where}.graders[{i}]")
+            if g is not None:
+                subs.append(g)
+    if kind == "manual" and not opts.get("rubric"):
+        _err(errors, where, "manual grader requires 'rubric' text for the reviewer")
+    return GraderSpec(kind=kind, options=opts, graders=subs)
+
+
+def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
+    """Load and validate a single YAML test file. Returns (spec, errors)."""
+    errors: list[str] = []
+    try:
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        return None, [f"{path.name}: YAML parse error: {e}"]
+    if not isinstance(doc, dict):
+        return None, [f"{path.name}: top level must be a mapping"]
+
+    tid = doc.get("id") or path.stem
+    if not ID_RE.match(str(tid)):
+        _err(errors, "id", f"'{tid}' must match {ID_RE.pattern}")
+    runner = doc.get("runner", "ollama")
+    if runner not in RUNNERS:
+        _err(errors, "runner", f"must be one of {sorted(RUNNERS)}")
+
+    defaults = dict(DEFAULTS)
+    raw_defaults = doc.get("defaults") or {}
+    if not isinstance(raw_defaults, dict):
+        _err(errors, "defaults", "must be a mapping")
+        raw_defaults = {}
+    defaults.update(raw_defaults)
+
+    base_dir = path.parent if path.name == "test.yaml" else path.parent
+    cases: list[CaseSpec] = []
+    raw_cases = doc.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        _err(errors, "cases", "test needs at least one case")
+        raw_cases = []
+
+    seen_case_ids: set[str] = set()
+    for i, rc in enumerate(raw_cases):
+        where = f"cases[{i}]"
+        if not isinstance(rc, dict):
+            _err(errors, where, "case must be a mapping")
+            continue
+        cid = str(rc.get("id") or f"case-{i + 1}")
+        if cid in seen_case_ids:
+            _err(errors, where, f"duplicate case id '{cid}'")
+        seen_case_ids.add(cid)
+
+        prompt = rc.get("prompt")
+        prompt_file = rc.get("prompt_file")
+        if prompt is None and prompt_file:
+            pf = base_dir / prompt_file
+            if pf.is_file():
+                prompt = pf.read_text(encoding="utf-8")
+            else:
+                _err(errors, where, f"prompt_file '{prompt_file}' not found")
+        if not prompt:
+            _err(errors, where, "case needs 'prompt' or 'prompt_file'")
+            prompt = ""
+
+        params = _parse_params(rc.get("params"), errors, where)
+        grader = _parse_grader(rc.get("grader"), errors, where)
+
+        # inline workspace files for opencode tests
+        ws_files: dict[str, str] = {}
+        raw_ws = rc.get("workspace")
+        if isinstance(raw_ws, dict):
+            for fname, content in raw_ws.items():
+                ws_files[str(fname)] = str(content)
+
+        if grader is None:
+            grader = GraderSpec(kind="manual", options={"rubric": "Review manually."})
+        cases.append(
+            CaseSpec(
+                id=cid,
+                prompt=str(prompt),
+                system=rc.get("system"),
+                params=params,
+                grader=grader,
+                weight=float(rc.get("weight", 1.0)),
+                timeout_s=int(rc["timeout_s"]) if "timeout_s" in rc else None,
+                workspace_files=ws_files,
+            )
+        )
+
+    spec = TestSpec(
+        id=str(tid),
+        name=str(doc.get("name") or tid),
+        description=str(doc.get("description") or ""),
+        version=int(doc.get("version") or 1),
+        category=str(doc.get("category") or "general"),
+        tags=[str(t) for t in (doc.get("tags") or [])],
+        runner=runner,
+        defaults=defaults,
+        cases=cases,
+        weight=float((doc.get("scoring") or {}).get("weight", 1.0)),
+        path=path.resolve(),
+        base_dir=path.parent.resolve(),
+    )
+    return (spec if not errors else spec), errors
+
+
+def discover_test_files(dirs: list[Path]) -> list[Path]:
+    files: list[Path] = []
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for p in sorted(d.rglob("*.yaml")) + sorted(d.rglob("*.yml")):
+            if p.name.startswith("_"):
+                continue
+            files.append(p)
+    return files
+
+
+def load_all(dirs: list[Path]) -> tuple[dict[str, TestSpec], list[str]]:
+    """Load all tests; first directory wins on id conflict. Returns (tests, errors)."""
+    tests: dict[str, TestSpec] = {}
+    errors: list[str] = []
+    for path in discover_test_files(dirs):
+        spec, errs = load_test_file(path)
+        errors.extend(errs)
+        if spec is None:
+            continue
+        if spec.id in tests:
+            continue  # earlier dir has priority
+        tests[spec.id] = spec
+    return tests, errors
+
+
+def match_tests(tests: dict[str, TestSpec], patterns: list[str]) -> list[TestSpec]:
+    """Match test ids against glob patterns (or exact ids)."""
+    import fnmatch
+
+    if not patterns:
+        return list(tests.values())
+    out: list[TestSpec] = []
+    for pat in patterns:
+        hit = [t for tid, t in tests.items() if fnmatch.fnmatch(tid, pat)]
+        if not hit and pat in tests:
+            hit = [tests[pat]]
+        out.extend(t for t in hit if t not in out)
+    return out
+
+
+# ---------------------------------------------------------------- rendering
+
+class _StrictFormatter(string.Formatter):
+    def get_value(self, key, args, kwargs):
+        if isinstance(key, str):
+            return kwargs[key]
+        return super().get_value(key, args, kwargs)
+
+
+def sample_params(params: list[ParamSpec], rng) -> dict[str, Any]:
+    vals: dict[str, Any] = {}
+    for p in params:
+        if p.type == "int":
+            vals[p.name] = rng.randint(int(p.min), int(p.max))
+        elif p.type == "float":
+            vals[p.name] = round(rng.uniform(p.min, p.max), 2)
+        elif p.type == "choice":
+            vals[p.name] = rng.choice(p.options)
+    return vals
+
+
+def render_prompt(template: str, params: dict[str, Any]) -> str:
+    if not params:
+        return template
+    try:
+        return _StrictFormatter().format(template, **params)
+    except (KeyError, IndexError):
+        return template
+
+
+def safe_eval_expr(expr: str, params: dict[str, Any]) -> float:
+    """Evaluate a numeric expression over case params (for numeric graders)."""
+    allowed = {k: v for k, v in params.items() if isinstance(v, (int, float))}
+    tree = ast.parse(expr, mode="eval")
+
+    def walk(node):
+        if isinstance(node, ast.Expression):
+            return walk(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id not in allowed:
+                raise SpecError(f"unknown name '{node.id}' in expr '{expr}'")
+            return float(allowed[node.id])
+        if isinstance(node, ast.BinOp):
+            l, r = walk(node.left), walk(node.right)
+            op = {
+                ast.Add: lambda a, b: a + b,
+                ast.Sub: lambda a, b: a - b,
+                ast.Mult: lambda a, b: a * b,
+                ast.Div: lambda a, b: a / b,
+                ast.FloorDiv: lambda a, b: a // b,
+                ast.Mod: lambda a, b: a % b,
+                ast.Pow: lambda a, b: a**b,
+            }.get(type(node.op))
+            if op is None:
+                raise SpecError(f"unsupported operator in expr '{expr}'")
+            return op(l, r)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            v = walk(node.operand)
+            return v if isinstance(node.op, ast.UAdd) else -v
+        raise SpecError(f"unsupported expression: '{expr}'")
+
+    return float(walk(tree))

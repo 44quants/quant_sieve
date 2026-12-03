@@ -1,0 +1,178 @@
+# QuantSieve
+
+*Sieć do przeczesywania małych lokalnych LLM-ów.* A benchmark harness for
+small local LLMs — designed for models in the ~3B–40B range across
+different quantizations, with first-class support for Polish-language
+evaluation and agentic tasks via OpenCode.
+
+## Goals
+
+- **Tests are data, not code.** Every test is a plain YAML file. Adding a
+  test requires zero programming — write the YAML by hand or use the web
+  UI's wizard, which generates and validates the same format.
+- **Deterministic grading first.** Graders are mechanical (`exact`,
+  `contains`, `regex`, `json`, `numeric`, `verify_script`) so results are
+  reproducible. Anything subjective goes to a built-in **human review
+  queue** in the UI — the human score always overrides the auto score.
+  There is no LLM-as-judge: a benchmark should not silently depend on
+  another model's opinions.
+- **Anti-contamination.** The flagship tests use *invented systems*
+  (a made-up game, made-up operators, a fictional article) so memorized
+  knowledge cannot leak in. Seeded `params` regenerate numbers every run.
+- **Reproducibility.** Every run stores the model's digest, quantization
+  level, parameter size, Ollama version, hardware string, seed and all
+  generation options.
+- **Two runners.** `ollama` — direct prompt/response. `opencode` —
+  agentic tasks executed by OpenCode in headless mode inside disposable
+  workspace sandboxes.
+
+## Architecture
+
+```
+┌─────────────┐   ┌──────────────────────────────────┐
+│  qsieve CLI │   │            Web UI                │
+│  (typer)    │   │  vanilla HTML/JS/CSS + SSE       │
+└──────┬──────┘   └───────────────┬──────────────────┘
+       │   shared engine          │  FastAPI (REST+SSE)
+┌──────▼──────────────────────────▼──────────────────┐
+│  Runner: run = {tests × model}, per-case streaming │
+│  ┌──────────────┐            ┌──────────────────┐  │
+│  │ Ollama chat  │            │ opencode run     │  │
+│  │ /api/chat    │            │ --standalone     │  │
+│  │ TTFT, tok/s  │            │ --auto --format  │  │
+│  └──────────────┘            │ json, temp dir   │  │
+│                              └──────────────────┘  │
+│  Graders → SQLite (runs, case_results, reviews)    │
+└────────────────────────────────────────────────────┘
+```
+
+- **Source of truth for tests:** the filesystem. Scanned in order —
+  `./tests/` (cwd), `~/.local/share/quantsieve/tests/` (user tests; this
+  is where the UI writes new tests), `qsieve/builtin_tests/` (shipped
+  corpus). First directory wins on duplicate ids.
+- **Source of truth for results:** SQLite at
+  `~/.local/share/quantsieve/qsieve.db`.
+- **Config:** `~/.config/quantsieve/config.toml` and/or `QSIEVE_*` env vars
+  (`QSIEVE_OLLAMA_URL`, `QSIEVE_HOME`, `QSIEVE_PORT`).
+
+## Install
+
+```bash
+cd quant_sieve
+uv tool install .          # gives you `qsieve` on PATH
+qsieve init                # creates data dirs + default config
+qsieve serve               # http://127.0.0.1:8399
+```
+
+Dev mode without installing: `uv run qsieve serve`.
+
+## CLI
+
+```bash
+qsieve list tests                     # all discovered tests
+qsieve list models                    # ollama models w/ size & quant
+qsieve list runs                      # run history
+qsieve run -t pl-* -t en-logic-* -m qwen3.8:27b [-m llama3.2:3b]
+qsieve leaderboard                    # score matrix
+qsieve results -r <run_id> [-v]       # per-case outputs
+qsieve validate tests/my-test.yaml    # lint a test file
+qsieve serve [--port 8399]
+```
+
+## Web UI
+
+- **Dashboard** — leaderboard: models × tests, category groups, overall
+  score (mean of category means), pending-review markers.
+- **Tests** — browse, inspect prompts/graders, **New test** wizard
+  (form → live YAML preview → server-side validation → save).
+- **Launch** — pick tests and models, set seed/temperature/ctx/timeout.
+- **Runs** — live progress via SSE (responses stream into the page),
+  per-case prompt/response/timing/grader detail, human score override.
+- **Review** — the human-review queue: prompt, response, rubric and
+  reference answer side by side, 0–100 slider, `←`/`→` to adjust,
+  `Enter` to save & advance.
+- **Compare** — side-by-side model matrices with category means.
+
+## Test format
+
+Single file `tests/<id>.yaml` (prompt tests) or a directory
+`tests/<id>/test.yaml` + assets (agentic tests):
+
+```yaml
+id: pl-ortografia-01
+name: "Ortografia: podstawy"
+description: "Correct common Polish spelling errors."
+category: polish/ortografia          # groups leaderboard columns
+tags: [polish, spelling]
+runner: ollama                       # ollama | opencode
+defaults: {temperature: 0.0, seed: 42, num_ctx: 8192, timeout_s: 300}
+cases:
+  - id: case-1
+    prompt: |
+      Popraw błędy: „Wzęłem tę książke."
+    params:                          # optional seeded template vars
+      a: {type: int, min: 1, max: 9} # rendered into {a} in the prompt
+    grader:
+      kind: contains
+      terms: [wziąłem, książkę]
+      forbidden: [wzęłem]
+```
+
+### Graders
+
+| kind | options | notes |
+|---|---|---|
+| `exact` | `expected`, `ignore_case`, `normalize_ws` | full-response match |
+| `contains` | `terms`, `forbidden`, `require_all` | fraction of terms found |
+| `regex` | `pattern`, `full`, `ignore_case` | search or fullmatch |
+| `json` | `type`, `required`, `fields` | extracts first JSON from response |
+| `numeric` | `expected` or `expr`, `rel_tolerance`, `abs_tolerance` | `expr` evaluates over case params |
+| `verify_script` | `script` (file in test dir) or `command` | runs in workspace; `SCORE=<0..1>` line or exit code |
+| `manual` | `rubric`, `reference` | sends the case to the human Review queue |
+| `multi` | `graders` (list, each with `weight`) | weighted combination of any of the above |
+
+`verify_script` environment: `QSIEVE_WORKSPACE` (the agent's workspace),
+`QSIEVE_TEST_DIR` (test assets — keep verifiers *here* so the model under
+test can't edit its own grader), `QSIEVE_RESPONSE_FILE`.
+
+### OpenCode tests
+
+Set `runner: opencode` and provide `workspace/` assets in the test
+directory (or inline `workspace: {file: content}` per case). Each case
+runs `opencode run --standalone --auto --format json --model
+ollama/<model>` in a fresh temp dir; the provider config for the model
+under test is injected automatically. Grade with `verify_script`.
+
+## Starter corpus
+
+| id | category | what it measures |
+|---|---|---|
+| `en-logic-zibble` | english/logic | rule-following in an invented game |
+| `en-logic-syllogism` | english/logic | formal validity vs believability |
+| `en-math-operators` | english/math | invented operators, seeded params |
+| `en-instr-json` | english/instruction | strict JSON format compliance |
+| `en-summarize` | english/summarization | fresh-article summary + review |
+| `pl-ortografia` | polish/ortografia | ó/u, ż/rz, łączna/rozdzielna |
+| `pl-odmiana` | polish/gramatyka | declension through cases |
+| `pl-idiomy` | polish/idiomy | idiom semantics |
+| `pl-wiedza-regionalna` | polish/wiedza | Polish admin/geo facts |
+| `pl-streszczenie` | polish/streszczenie | fresh-article summary + review |
+| `pl-pismo-urzedowe` | polish/pisanie | formal letter drafting |
+| `pl-redakcja` | polish/redakcja | colloquial → formal register |
+| `pl-tlumaczenie` | polish/tlumaczenie | EN→PL translation |
+| `agentic-*` | agentic/coding | OpenCode: fix code, write scripts |
+
+## Assumptions & non-goals (v1)
+
+- Local-first: Ollama and OpenCode on the same machine. No auth on the UI —
+  bind to localhost (default) or put it behind your own proxy.
+- One concurrent run by default (VRAM safety); raise
+  `max_concurrent_runs` in config if your GPUs allow more.
+- Scores are per-test averages; "overall" is the mean of category means
+  so no single category dominates. ELO/pairwise methods are out of scope.
+- Human review is manual by design — flagged cases show ⧖ until scored.
+
+## Roadmap ideas
+
+- HTML report export, pairwise ELO, seeded param *sweeps*, multi-turn
+  test format, `pip install`/`pipx` publishing, remote Ollama hosts.

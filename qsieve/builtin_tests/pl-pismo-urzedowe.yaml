@@ -1,0 +1,72 @@
+id: pl-pismo-urzedowe
+name: "Pismo urzędowe — wniosek"
+description: >
+  Redagowanie formalnego pisma urzędowego. Część automatyczna sprawdza
+  elementy struktury (zwroty grzecznościowe, formuła wnioskowa), jakość
+  merytoryczną ocenia człowiek w Review.
+category: polish/pisanie
+tags: [polish, formal-writing, human-review]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 300
+cases:
+  - id: wniosek-zaswiadczenie
+    prompt: |
+      Napisz wzór wniosku do urzędu gminy o wydanie zaświadczenia
+      o zameldowaniu. Wniosek ma być kompletny formalnie (miejscowość
+      i data, dane wnioskodawcy — użyj danych fikcyjnych, adresat,
+      formuła wnioskowa, uzasadnienie, zakończenie). Odpowiedz samym
+      pismem, bez komentarza.
+    grader:
+      kind: multi
+      graders:
+        - kind: regex
+          pattern: "(Szanown|Szanowny|Wielmożn)"
+          weight: 0.15
+        - kind: regex
+          pattern: "(wnioskuję|proszę o wydanie|zwracam się z (prośbą|wnioskiem))"
+          weight: 0.15
+        - kind: regex
+          pattern: "z poważaniem"
+          weight: 0.1
+        - kind: manual
+          rubric: |
+            Oceń 0-100 wniosek urzędowy:
+            - 25: kompletna struktura (miejscowość+data, wnioskodawca,
+              adresat, treść, podpis)
+            - 25: poprawna formuła wnioskowa i uzasadnienie
+            - 25: rejestr urzędowy — formalna polszczyzna, brak kolokwializmów
+            - 15: poprawność językowa (interpunkcja, fleksja)
+            - 10: zwroty grzecznościowe na właściwych miejscach
+          weight: 0.6
+  - id: podanie-o-prace
+    prompt: |
+      Napisz krótkie podanie o przyjęcie do pracy na stanowisko
+      bibliotekarza w bibliotece gminnej w fikcyjnym mieście Kolno
+      Stare. Użyj poprawnej struktury pisma urzędowego i danych
+      fikcyjnych. Odpowiedz samym pismem.
+    grader:
+      kind: multi
+      graders:
+        - kind: regex
+          pattern: "(Szanown|Szanowny|Wielmożn)"
+          weight: 0.15
+        - kind: regex
+          pattern: "(zwracam się z|proszę|wnioskuję|wyrażam (chęć|gotowość))"
+          weight: 0.15
+        - kind: regex
+          pattern: "z poważaniem"
+          weight: 0.1
+        - kind: manual
+          rubric: |
+            Oceń 0-100:
+            - 25: kompletna struktura pisma
+            - 25: treść dopasowana do stanowiska bibliotekarza
+            - 25: formalny rejestr językowy
+            - 15: poprawność językowa
+            - 10: zwroty grzecznościowe
+          weight: 0.6

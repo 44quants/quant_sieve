@@ -1,0 +1,300 @@
+"""qsieve — QuantSieve command line interface."""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Optional
+
+import typer
+from rich import box
+from rich.console import Console
+from rich.live import Live
+from rich.table import Table
+from rich.text import Text
+
+from .config import get_config
+from .db import DB
+from .engine.ollama import OllamaClient, hardware_string
+from .engine.runner import EventBus, RunJob, Runner
+from .spec import load_all, load_test_file, match_tests
+
+app = typer.Typer(
+    name="qsieve",
+    help="QuantSieve — benchmark harness for small local LLMs.",
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+)
+console = Console()
+err_console = Console(stderr=True)
+
+
+def _ctx() -> tuple:
+    cfg = get_config()
+    db = DB(cfg.db_path)
+    tests, errors = load_all(cfg.test_dirs())
+    bus = EventBus()
+    runner = Runner(cfg, db, tests, bus)
+    return cfg, db, tests, errors, bus, runner
+
+
+# ------------------------------------------------------------------ serve
+
+@app.command()
+def serve(
+    port: Optional[int] = typer.Option(None, "--port", "-p"),
+    host: str = typer.Option("127.0.0.1", "--host"),
+):
+    """Start the QuantSieve web UI."""
+    from .server import serve as _serve
+
+    cfg = get_config()
+    console.print(f"[bold cyan]QuantSieve[/] → http://{host}:{port or cfg.port}")
+    _serve(port=port, host=host)
+
+
+# ------------------------------------------------------------------ run
+
+@app.command()
+def run(
+    test: list[str] = typer.Option(..., "--test", "-t", help="Test id or glob (repeatable, e.g. 'pl-*')"),
+    model: list[str] = typer.Option(..., "--model", "-m", help="Ollama model (repeatable)"),
+    seed: int = typer.Option(42, "--seed"),
+    temperature: Optional[float] = typer.Option(None, "--temperature"),
+    num_ctx: Optional[int] = typer.Option(None, "--num-ctx"),
+    timeout_s: Optional[int] = typer.Option(None, "--timeout-s"),
+):
+    """Run tests against model(s) in the foreground."""
+    cfg, db, tests, errors, bus, runner = _ctx()
+    for e in errors:
+        err_console.print(f"[yellow]spec warning[/] {e}")
+    specs = match_tests(tests, test)
+    if not specs:
+        err_console.print(f"[red]No tests match {test}[/] — see 'qsieve list tests'")
+        raise typer.Exit(1)
+    console.print(f"[bold]{len(specs)}[/] test(s) × [bold]{len(model)}[/] model(s)")
+
+    options = {"seed": seed, "temperature": temperature,
+               "num_ctx": num_ctx, "timeout_s": timeout_s}
+    options = {k: v for k, v in options.items() if v is not None}
+
+    for m in model:
+        n_cases = sum(len(t.cases) for t in specs)
+        try:
+            meta = runner.client.show(m)
+        except Exception:
+            meta = {"name": m}
+        run_id = db.create_run(
+            model=m, test_ids=[t.id for t in specs], n_cases=n_cases,
+            seed=seed, options=options, model_meta=meta, hardware=hardware_string(),
+        )
+        for t in specs:
+            for c in t.cases:
+                db.add_case(run_id, t.id, c.id)
+
+        console.rule(f"[bold cyan]run {run_id}[/] — [magenta]{m}[/]")
+        done = threading.Event()
+        _cli_progress(bus, run_id, done)
+        runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=m, options=options))
+        done.set()
+        run = db.get_run(run_id)
+        console.print(f"run [bold]{run_id}[/] → [{_status_color(run['status'])}]{run['status']}[/]")
+
+
+def _status_color(s: str) -> str:
+    return {"completed": "green", "scored": "green", "needs_review": "yellow",
+            "error": "red", "timeout": "red", "aborted": "red",
+            "running": "cyan", "pending": "dim"}.get(s, "white")
+
+
+def _cli_progress(bus: EventBus, run_id: str, done: threading.Event) -> None:
+    q = bus.subscribe()
+
+    def watch() -> None:
+        buf: list[str] = []
+        while not done.is_set():
+            try:
+                ev = q.get(timeout=0.3)
+            except Exception:
+                continue
+            if ev.get("run_id") != run_id:
+                continue
+            t = ev.get("type")
+            if t == "case_start":
+                cur_case = (ev["test_id"], ev["case_id"])
+                console.print(f"  [cyan]▸[/] {ev['test_id']}[dim]/{ev['case_id']}[/] ", end="")
+                buf.clear()
+            elif t == "delta":
+                buf.append(ev["delta"])
+            elif t == "case_done":
+                status = ev["status"]
+                score = ev.get("score")
+                sc = f" score=[bold]{score:.0f}[/]" if isinstance(score, (int, float)) else ""
+                console.print(f"[{_status_color(status)}]{status}[/]{sc}")
+            elif t == "run_done":
+                break
+        bus.unsubscribe(q)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+# ------------------------------------------------------------------ list
+
+list_app = typer.Typer(help="List tests, models or runs.")
+app.add_typer(list_app, name="list")
+
+
+@list_app.command("tests")
+def list_tests_cmd():
+    _, _, tests, errors, _, _ = _ctx()
+    tbl = Table(box=box.SIMPLE, header_style="bold")
+    for col in ("id", "name", "category", "runner", "cases", "tags"):
+        tbl.add_column(col)
+    for t in tests.values():
+        tbl.add_row(t.id, t.name, t.category, t.runner,
+                    str(len(t.cases)), ",".join(t.tags))
+    console.print(tbl)
+    for e in errors:
+        err_console.print(f"[yellow]spec warning[/] {e}")
+
+
+@list_app.command("models")
+def list_models_cmd():
+    models()
+
+
+@list_app.command("runs")
+def list_runs_cmd():
+    _, db, *_ = _ctx()
+    tbl = Table(box=box.SIMPLE, header_style="bold")
+    for col in ("id", "model", "status", "progress", "created"):
+        tbl.add_column(col)
+    for r in db.list_runs(50):
+        tbl.add_row(r["id"], r["model"], r["status"],
+                    f"{r['n_done']}/{r['n_cases']}", r["created_at"][:19])
+    console.print(tbl)
+
+
+# ------------------------------------------------------------------ models
+
+@app.command()
+def models():
+    """List Ollama models with size and quantization."""
+    cfg = get_config()
+    client = OllamaClient(cfg.ollama_url)
+    try:
+        ms = client.list_models()
+    except Exception as e:
+        err_console.print(f"[red]Ollama unreachable at {cfg.ollama_url}[/]: {e}")
+        raise typer.Exit(1)
+    tbl = Table(box=box.SIMPLE, header_style="bold")
+    for col in ("name", "size GB", "params", "quant", "family"):
+        tbl.add_column(col)
+    for m in ms:
+        d = m.get("details") or {}
+        tbl.add_row(m["name"], f"{(m.get('size') or 0) / 1e9:.1f}",
+                    d.get("parameter_size", ""), d.get("quantization_level", ""),
+                    d.get("family", ""))
+    console.print(tbl)
+
+
+# ------------------------------------------------------------------ leaderboard
+
+@app.command()
+def leaderboard():
+    """Show the leaderboard (latest completed run per model×test)."""
+    cfg, db, tests, _, _, _ = _ctx()
+    rows = db.leaderboard()
+    if not rows:
+        console.print("[dim]No completed runs yet.[/]")
+        return
+    test_ids = sorted({r["test_id"] for r in rows})
+    cats = {tid: tests[tid].category if tid in tests else "?" for tid in test_ids}
+    tbl = Table(box=box.SIMPLE, header_style="bold")
+    tbl.add_column("model")
+    tbl.add_column("quant")
+    for tid in test_ids:
+        tbl.add_column(tid, justify="right")
+    models_map: dict[str, dict] = {}
+    for r in rows:
+        m = models_map.setdefault(r["model"], {"meta": json.loads(r["model_meta_json"] or "{}"), "tests": {}})
+        m["tests"][r["test_id"]] = r
+    for model, data in models_map.items():
+        cells = [model, data["meta"].get("quantization_level", "?")]
+        for tid in test_ids:
+            r = data["tests"].get(tid)
+            if r is None:
+                cells.append("–")
+            else:
+                s = f"{r['score']:.0f}" if r["score"] is not None else "?"
+                if r["pending"]:
+                    s += f"[dim]({r['pending']}⏳)[/]"
+                cells.append(s)
+        tbl.add_row(*cells)
+    console.print(tbl)
+    console.print("[dim]scores 0-100 · (N⏳) = cases awaiting human review[/]")
+
+
+# ------------------------------------------------------------------ results
+
+@app.command()
+def results(run: str = typer.Option(..., "--run", "-r"), verbose: bool = typer.Option(False, "-v")):
+    """Show per-case results for a run."""
+    _, db, *_ = _ctx()
+    r = db.get_run(run)
+    if not r:
+        err_console.print(f"[red]run '{run}' not found[/]")
+        raise typer.Exit(1)
+    console.rule(f"[bold]{run}[/] {r['model']} — {r['status']}")
+    for c in db.get_cases(run):
+        score = c["score_human"] if c["score_human"] is not None else c["score_auto"]
+        sc = f"{score:.0f}" if score is not None else "–"
+        console.print(
+            f"  [{_status_color(c['status'])}]{c['status']:<12}[/] "
+            f"{c['test_id']}/{c['case_id']}  score=[bold]{sc}[/]"
+            + (f"  [dim]{c['tps']} tok/s ttft={c['ttft_ms']}ms[/]" if c["tps"] else "")
+        )
+        if verbose and c["response"]:
+            console.print(Text(c["response"][:1500], style="dim"))
+            console.print()
+
+
+# ------------------------------------------------------------------ validate
+
+@app.command()
+def validate(path: Path = typer.Argument(..., help="Test YAML file to validate")):
+    """Validate a test definition file before adding it."""
+    spec, errors = load_test_file(path)
+    if errors:
+        for e in errors:
+            err_console.print(f"[red]✗[/] {e}")
+        raise typer.Exit(1)
+    console.print(f"[green]✓[/] {spec.id} — {len(spec.cases)} case(s), runner={spec.runner}")
+
+
+# ------------------------------------------------------------------ init
+
+@app.command()
+def init():
+    """Create QuantSieve data dirs and a default config file."""
+    cfg = get_config()
+    cfg.ensure_dirs()
+    cfg_file = Path.home() / ".config" / "quantsieve" / "config.toml"
+    if not cfg_file.exists():
+        cfg_file.parent.mkdir(parents=True, exist_ok=True)
+        cfg_file.write_text(
+            "# QuantSieve config\n"
+            f'# ollama_url = "{cfg.ollama_url}"\n'
+            f"# port = {cfg.port}\n"
+            "# default_num_ctx = 8192\n"
+            "# max_concurrent_runs = 1\n",
+            encoding="utf-8",
+        )
+    console.print(f"[green]✓[/] home: {cfg.home}")
+    console.print(f"[green]✓[/] user tests: {cfg.user_tests_dir}")
+    console.print(f"[green]✓[/] config: {cfg_file}")
+
+
+if __name__ == "__main__":
+    app()

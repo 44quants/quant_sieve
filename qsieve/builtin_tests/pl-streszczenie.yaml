@@ -1,0 +1,67 @@
+id: pl-streszczenie
+name: "Streszczenie polskiego artykułu"
+description: >
+  Streszczenie świeżo napisanego polskiego artykułu (fikcyjne wydarzenie —
+  nie występuje w żadnym korpusie). Część punktów za pokrycie kluczowych
+  faktów, reszta — ocena ludzka w kolejce Review.
+category: polish/streszczenie
+tags: [polish, summarization, human-review]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 8192
+  timeout_s: 300
+cases:
+  - id: wies-brzozki
+    prompt: |
+      Streszcz poniższy artykuł w maksymalnie trzech zdaniach, po polsku.
+
+      ARTYKUŁ:
+      Mieszkańcy wsi Brzózki (gmina Stawno, powiat gryfiński) zakończyli
+      w sobotę dwutygodniową akcję ratowania zabytkowego wiatraka
+      „Maciej", który po styczniowej wichurze przechylił się o kilkanaście
+      stopni i groził zawaleniem. Konstrukcja z 1874 roku jest jedynym
+      zachowanym wiatrakiem koźlakowym w regionie.
+
+      Akcję sfinansowano z trzech źródeł: zbiórki społecznej (47 tys.
+      złotych), dotacji wojewódzkiego konserwatora zabytków (60 tys. złotych)
+      oraz darowizny krajowej sieci marketów budowlanych, która przekazała
+      materiały o wartości 23 tys. złotych. Łączny koszt prac wyniósł
+      128 tysięcy złotych.
+
+      Prace prowadziła ekipa sześciu wolontariuszy pod kierownictwem
+      71-letniego cieśli Jana Prosta, który jako nastolatek pomagał ojcu
+      przy ostatnim remoncie wiatraka w 1968 roku. „Ten dach pamięta moje
+      pierwsze gwóździe" — powiedział Prost podczas uroczystego wbicia
+      symbolicznego kołka.
+
+      Wójt gminy zapowiedział, że od maja wiatrak będzie dostępny dla
+      zwiedzających w każdą niedzielę, a przy budowie powstanie mała ścieżka
+      edukacyjna o historii młynarstwa na Pomorzu Zachodnim. Nie podano
+      jednak, kto będzie odpowiadał za bieżące utrzymanie obiektu.
+
+      KONIEC ARTYKUŁU.
+      Napisz tylko streszczenie, bez wstępu.
+    grader:
+      kind: multi
+      graders:
+        - kind: contains
+          terms: [wiatrak]
+          weight: 0.3
+        - kind: manual
+          rubric: |
+            Oceń 0-100:
+            - 40: informacja, że uratowano zabytkowy wiatrak (Brzózki)
+            - 20: finansowanie — zbiórka społeczna + dotacje (~128 tys. zł)
+            - 20: element ludzki — cieśla Jan Prost / wolontariusze
+            - 10: brak zmyślonych faktów
+            - 10: limit 3 zdań, poprawna polszczyzna
+          reference: |
+            Mieszkańcy Brzózek uratowali przed zawaleniem zabytkowy wiatrak
+            z 1874 r., finansując prace (128 tys. zł) ze zbiórki, dotacji
+            konserwatorskiej i darowizny. Remont prowadził zespół
+            wolontariuszy pod kierownictwem 71-letniego cieśli Jana Prosta.
+            Od maja obiekt będzie udostępniany zwiedzającym w niedziele.
+          weight: 0.7

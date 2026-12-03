@@ -1,0 +1,310 @@
+"""FastAPI server: REST API + SSE progress stream + static web UI.
+
+The UI is dependency-free vanilla JS served from qsieve/web/.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from .config import Config, get_config
+from .db import DB
+from .engine.ollama import OllamaClient
+from .engine.runner import EventBus, RunJob, Runner
+from .spec import SpecError, TestSpec, load_all, load_test_file
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+# request models must live at module scope so FastAPI can resolve
+# the string annotations under `from __future__ import annotations`
+class ValidateBody(BaseModel):
+    yaml: str
+
+
+class CreateTestBody(BaseModel):
+    yaml: str
+
+
+class LaunchBody(BaseModel):
+    tests: list[str]
+    models: list[str]
+    options: dict[str, Any] = {}
+
+
+class ReviewBody(BaseModel):
+    result_id: int
+    score: float
+    note: str | None = None
+
+
+class AppState:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.db = DB(cfg.db_path)
+        self.bus = EventBus()
+        self.tests, self.test_errors = load_all(cfg.test_dirs())
+        self.runner = Runner(cfg, self.db, self.tests, self.bus)
+        self.ollama = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
+
+    def reload_tests(self) -> None:
+        self.tests, self.test_errors = load_all(self.cfg.test_dirs())
+        self.runner.tests = self.tests
+
+
+def _spec_summary(t: TestSpec) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "name": t.name,
+        "description": t.description,
+        "version": t.version,
+        "category": t.category,
+        "tags": t.tags,
+        "runner": t.runner,
+        "n_cases": len(t.cases),
+        "path": str(t.path),
+    }
+
+
+def create_app(cfg: Config | None = None) -> FastAPI:
+    cfg = cfg or get_config()
+    state = AppState(cfg)
+    app = FastAPI(title="QuantSieve", version="0.1.0")
+
+    # ------------------------------------------------------------ meta
+
+    @app.get("/api/config")
+    def get_cfg():
+        return {
+            "ollama_url": cfg.ollama_url,
+            "home": str(cfg.home),
+            "version": "0.1.0",
+            "test_errors": state.test_errors,
+        }
+
+    # ------------------------------------------------------------ tests
+
+    @app.get("/api/tests")
+    def list_tests():
+        state.reload_tests()
+        return {"tests": [_spec_summary(t) for t in state.tests.values()],
+                "errors": state.test_errors}
+
+    @app.get("/api/tests/{test_id}")
+    def test_detail(test_id: str):
+        state.reload_tests()
+        t = state.tests.get(test_id)
+        if not t:
+            raise HTTPException(404, f"test '{test_id}' not found")
+        cases = []
+        for c in t.cases:
+            cases.append({
+                "id": c.id,
+                "prompt": c.prompt,
+                "system": c.system,
+                "params": [{"name": p.name, "type": p.type, "min": p.min, "max": p.max,
+                            "options": p.options} for p in c.params],
+                "grader": {"kind": c.grader.kind, "options": c.grader.options,
+                           "graders": [{"kind": g.kind, "options": g.options}
+                                       for g in c.grader.graders]},
+                "weight": c.weight,
+            })
+        return {"summary": _spec_summary(t), "cases": cases,
+                "defaults": t.defaults, "weight": t.weight,
+                "yaml": t.path.read_text(encoding="utf-8")}
+
+    @app.post("/api/tests/validate")
+    def validate_test(body: ValidateBody):
+        import tempfile
+
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as f:
+            f.write(body.yaml)
+            tmp = Path(f.name)
+        try:
+            _, errors = load_test_file(tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return {"ok": not errors, "errors": errors}
+
+    @app.post("/api/tests")
+    def create_test(body: CreateTestBody):
+        try:
+            doc = yaml.safe_load(body.yaml)
+        except yaml.YAMLError as e:
+            raise HTTPException(400, f"YAML parse error: {e}")
+        if not isinstance(doc, dict) or not doc.get("id"):
+            raise HTTPException(400, "test YAML must define an 'id'")
+        tid = str(doc["id"])
+        if not re.match(r"^[a-z0-9][a-z0-9\-_.]{0,63}$", tid):
+            raise HTTPException(400, f"invalid test id '{tid}'")
+        dest = cfg.user_tests_dir / f"{tid}.yaml"
+        if dest.exists():
+            raise HTTPException(409, f"test '{tid}' already exists at {dest}")
+        dest.write_text(body.yaml, encoding="utf-8")
+        spec, errors = load_test_file(dest)
+        state.reload_tests()
+        return {"ok": not errors, "errors": errors, "path": str(dest)}
+
+    @app.delete("/api/tests/{test_id}")
+    def delete_test(test_id: str):
+        state.reload_tests()
+        t = state.tests.get(test_id)
+        if not t:
+            raise HTTPException(404, "not found")
+        if cfg.user_tests_dir not in t.path.parents and t.path.parent != cfg.user_tests_dir:
+            raise HTTPException(403, "only user tests can be deleted via UI")
+        t.path.unlink()
+        state.reload_tests()
+        return {"ok": True}
+
+    # ------------------------------------------------------------ models
+
+    @app.get("/api/models")
+    def list_models():
+        try:
+            models = state.ollama.list_models()
+        except Exception as e:
+            raise HTTPException(502, f"ollama unreachable: {e}")
+        return {
+            "models": [
+                {
+                    "name": m.get("name"),
+                    "size_gb": round((m.get("size") or 0) / 1e9, 1),
+                    "parameter_size": (m.get("details") or {}).get("parameter_size", ""),
+                    "quant": (m.get("details") or {}).get("quantization_level", ""),
+                    "family": (m.get("details") or {}).get("family", ""),
+                    "modified_at": m.get("modified_at", ""),
+                }
+                for m in models
+            ]
+        }
+
+    # ------------------------------------------------------------ runs
+
+    @app.post("/api/launch")
+    def launch(body: LaunchBody):
+        state.reload_tests()
+        if not body.tests or not body.models:
+            raise HTTPException(400, "select at least one test and one model")
+        missing = [t for t in body.tests if t not in state.tests]
+        if missing:
+            raise HTTPException(404, f"unknown tests: {missing}")
+        run_ids = []
+        for model in body.models:
+            rid = state.runner.launch(
+                RunJob(test_ids=body.tests, model=model, options=body.options)
+            )
+            run_ids.append(rid)
+        return {"run_ids": run_ids}
+
+    @app.get("/api/runs")
+    def list_runs(limit: int = 100):
+        return {"runs": state.db.list_runs(limit)}
+
+    @app.get("/api/runs/{run_id}")
+    def run_detail(run_id: str):
+        run = state.db.get_run(run_id)
+        if not run:
+            raise HTTPException(404, "run not found")
+        return {"run": run, "cases": state.db.get_cases(run_id),
+                "active": state.runner.active(run_id)}
+
+    @app.post("/api/runs/{run_id}/abort")
+    def abort_run(run_id: str):
+        ok = state.runner.abort(run_id)
+        if not ok and not state.db.get_run(run_id):
+            raise HTTPException(404, "run not found")
+        return {"ok": ok}
+
+    # ------------------------------------------------------------ review
+
+    @app.get("/api/review")
+    def review_queue():
+        items = state.db.review_queue()
+        # attach rubric/reference from the current test spec if present
+        state.reload_tests()
+        for it in items:
+            t = state.tests.get(it["test_id"])
+            if t:
+                for c in t.cases:
+                    if c.id == it["case_id"]:
+                        detail = json.loads(it.get("grader_detail_json") or "{}")
+                        detail.setdefault("rubric", c.grader.options.get("rubric", ""))
+                        detail.setdefault("reference", c.grader.options.get("reference", ""))
+                        it["grader_detail_json"] = json.dumps(detail)
+        return {"items": items}
+
+    @app.post("/api/review")
+    def submit_review(body: ReviewBody):
+        if not state.db.get_case(body.result_id):
+            raise HTTPException(404, "case result not found")
+        state.db.set_human_score(body.result_id, body.score, body.note)
+        return {"ok": True}
+
+    # ------------------------------------------------------------ leaderboard
+
+    @app.get("/api/leaderboard")
+    def leaderboard():
+        state.reload_tests()
+        rows = state.db.leaderboard()
+        categories = {tid: t.category for tid, t in state.tests.items()}
+        models: dict[str, dict] = {}
+        for r in rows:
+            m = models.setdefault(r["model"], {
+                "model": r["model"],
+                "meta": json.loads(r.get("model_meta_json") or "{}"),
+                "tests": {},
+            })
+            m["tests"][r["test_id"]] = {
+                "score": round(r["score"], 2) if r["score"] is not None else None,
+                "pending": r["pending"],
+                "n": r["n"],
+                "category": categories.get(r["test_id"], "?"),
+            }
+        return {"models": list(models.values())}
+
+    # ------------------------------------------------------------ SSE
+
+    @app.get("/api/events")
+    async def events():
+        q = state.bus.subscribe()
+
+        async def gen():
+            try:
+                yield "retry: 2000\n\n"
+                while True:
+                    try:
+                        ev = await asyncio.wait_for(asyncio.to_thread(q.get, True, 0.5), timeout=30)
+                        yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                    except (asyncio.TimeoutError, Exception):
+                        yield ": hb\n\n"
+            finally:
+                state.bus.unsubscribe(q)
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    # ------------------------------------------------------------ static UI
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(WEB_DIR / "index.html")
+
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    return app
+
+
+def serve(port: int | None = None, host: str = "127.0.0.1") -> None:
+    import uvicorn
+
+    cfg = get_config()
+    uvicorn.run(create_app(cfg), host=host, port=port or cfg.port, log_level="warning")

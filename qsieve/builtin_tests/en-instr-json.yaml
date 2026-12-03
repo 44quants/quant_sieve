@@ -1,0 +1,73 @@
+id: en-instr-json
+name: "Strict JSON output"
+description: >
+  Format-following: extract data into exact JSON shapes, no markdown fences,
+  no commentary. Small models frequently break format — this measures it.
+category: english/instruction
+tags: [instruction-following, json]
+runner: ollama
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 4096
+  timeout_s: 180
+cases:
+  - id: extract-person
+    prompt: |
+      Extract data from the text into JSON with exactly these keys:
+      name (string), age (number), city (string).
+
+      Text: "Halina Merta, a 34-year-old accountant from Toruń, won the raffle."
+
+      Respond with the JSON object only — no markdown, no code fences, no words.
+    grader:
+      kind: json
+      type: object
+      required: [name, age, city]
+      fields: {age: 34}
+  - id: count-and-flag
+    prompt: |
+      Count how many words in the following list contain the letter "k":
+      kite, mango, bark, leaf, kiln, mouse.
+      Output JSON only: {"count": <number>}
+      No other text.
+    grader:
+      kind: json
+      type: object
+      fields: {count: 3}
+  - id: array-of-objects
+    prompt: |
+      Convert this shopping note into a JSON array of objects with keys
+      item (string) and qty (number):
+      "3 apples, a dozen eggs, 2 breads"
+      Output the JSON array only.
+    grader:
+      kind: json
+      type: array
+  - id: nested-exact
+    prompt: |
+      Output this exact JSON structure filled with values from the sentence:
+      {"event": {"title": <string>, "year": <number>}, "host": <string>}
+
+      Sentence: "In 2024, the town of Kazimierz hosted the Harvest Fair."
+      (title is the name of the event, host is the town.)
+      JSON only.
+    grader:
+      kind: json
+      type: object
+      required: [event, host]
+  - id: no-commentary
+    prompt: |
+      Reply with a JSON object: {"ok": true}
+      Output nothing else — no greeting, no explanation, no code fence.
+    grader:
+      kind: multi
+      graders:
+        - kind: json
+          type: object
+          fields: {ok: true}
+          weight: 0.7
+        - kind: regex
+          pattern: '^\s*\{\s*"ok"\s*:\s*true\s*\}\s*$'
+          weight: 0.3

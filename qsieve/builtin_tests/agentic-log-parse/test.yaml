@@ -1,0 +1,34 @@
+id: agentic-log-parse
+name: "Log analyzer script"
+description: >
+  OpenCode agentic task: write analyze.py that counts log severities in
+  app.log and prints them in a strict format. Format compliance and
+  correctness are verified by parsing the script's stdout.
+category: agentic/coding
+tags: [agentic, python, parsing]
+runner: opencode
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 16384
+  timeout_s: 900
+cases:
+  - id: write-analyzer
+    prompt: |
+      This directory contains `app.log`. Each line looks like:
+        2026-11-30 14:02:11 INFO  message text
+        2026-11-30 14:02:13 WARN  message text
+        2026-11-30 14:02:15 ERROR message text
+
+      Write `analyze.py` that counts occurrences of each severity
+      (INFO, WARN, ERROR — the third whitespace-separated token) and
+      prints EXACTLY three lines in this order:
+        INFO: <n>
+        WARN: <n>
+        ERROR: <n>
+
+      Run the script once to confirm it works. Do not ask questions.
+    grader:
+      kind: verify_script
+      script: verify.sh
