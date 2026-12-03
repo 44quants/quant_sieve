@@ -195,6 +195,9 @@ def _g_json(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
     return GradeResult(score=round(score, 4), detail={"parsed": data, "checks_passed": sum(checks), "checks_total": len(checks)})
 
 
+_PAREN_RE = re.compile(r"\([^()]*\)")
+
+
 def _g_numeric(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
     o = g.options
     if "expr" in o:
@@ -203,7 +206,8 @@ def _g_numeric(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
         expected = float(o["expected"])
     else:
         return GradeResult(score=None, needs_review=True, detail={"error": "numeric grader needs 'expected' or 'expr'"})
-    nums = _extract_numbers(response)
+    text = _PAREN_RE.sub(" ", response) if o.get("strip_parens", True) else response
+    nums = _extract_numbers(text)
     if not nums:
         return GradeResult(score=0.0, detail={"expected": expected, "found": None})
     got = nums[-1]  # last number in the response is the answer

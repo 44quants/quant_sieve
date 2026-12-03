@@ -21,6 +21,7 @@ from ..spec import TestSpec, render_prompt, sample_params
 from .graders import GradeContext, grade
 from .ollama import OllamaClient, hardware_string
 from .opencode_runner import materialize_workspace, run_agentic_case
+from .runlock import RunLock
 
 
 class EventBus:
@@ -92,8 +93,11 @@ class Runner:
             for c in t.cases:
                 self.db.add_case(run_id, t.id, c.id)
 
+        # run threads queue on the cross-process lock — only one run holds
+        # the GPU at a time, no matter how many launches happen
+        lock = RunLock(self.cfg.home / "run.lock")
         self._abort[run_id] = threading.Event()
-        th = threading.Thread(target=self._run_thread, args=(run_id, specs, job), daemon=True)
+        th = threading.Thread(target=self._run_thread, args=(run_id, specs, job, lock), daemon=True)
         self._threads[run_id] = th
         th.start()
         return run_id
@@ -111,11 +115,17 @@ class Runner:
 
     # ---------------------------------------------------------- execution
 
-    def _run_thread(self, run_id: str, specs: list[TestSpec], job: RunJob) -> None:
-        with self._sema:
-            self.execute(run_id, specs, job, abort_flag=self._abort[run_id])
-        self._abort.pop(run_id, None)
-        self._threads.pop(run_id, None)
+    def _run_thread(self, run_id: str, specs: list[TestSpec], job: RunJob,
+                    lock: RunLock | None = None) -> None:
+        try:
+            with self._sema:
+                if lock:
+                    lock.acquire_blocking({"run_id": run_id, "model": job.model,
+                                           "test_ids": job.test_ids, "via": "server"})
+                self.execute(run_id, specs, job, abort_flag=self._abort[run_id], lock=lock)
+        finally:
+            self._abort.pop(run_id, None)
+            self._threads.pop(run_id, None)
 
     def execute(
         self,
@@ -123,8 +133,28 @@ class Runner:
         specs: list[TestSpec],
         job: RunJob,
         abort_flag: threading.Event | None = None,
+        lock: RunLock | None = None,
     ) -> None:
-        """Synchronous execution — used by the thread and directly by the CLI."""
+        """Synchronous execution — used by the thread and directly by the CLI.
+        Releases `lock` (cross-process VRAM lock) when done, and marks the
+        run failed if the body crashes."""
+        try:
+            self._run_body(run_id, specs, job, abort_flag)
+        except Exception:
+            self.db.set_run_status(run_id, "failed", finished=True)
+            self.bus.publish({"type": "run_done", "run_id": run_id, "status": "failed"})
+            raise
+        finally:
+            if lock:
+                lock.release()
+
+    def _run_body(
+        self,
+        run_id: str,
+        specs: list[TestSpec],
+        job: RunJob,
+        abort_flag: threading.Event | None = None,
+    ) -> None:
         self.db.set_run_status(run_id, "running", started=True)
         self.bus.publish({"type": "run_start", "run_id": run_id, "model": job.model})
         aborted = False

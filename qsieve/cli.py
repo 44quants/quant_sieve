@@ -18,6 +18,7 @@ from .config import get_config
 from .db import DB
 from .engine.ollama import OllamaClient, hardware_string
 from .engine.runner import EventBus, RunJob, Runner
+from .engine.runlock import RunLock, RunLockError
 from .spec import load_all, load_test_file, match_tests
 
 app = typer.Typer(
@@ -80,6 +81,12 @@ def run(
     options = {k: v for k, v in options.items() if v is not None}
 
     for m in model:
+        lock = RunLock(cfg.home / "run.lock")
+        try:
+            lock.acquire({"model": m, "test_ids": [t.id for t in specs], "via": "cli"})
+        except RunLockError as e:
+            err_console.print(f"[red]{e}[/] — abort it or wait for it to finish")
+            raise typer.Exit(1)
         n_cases = sum(len(t.cases) for t in specs)
         try:
             meta = runner.client.show(m)
@@ -96,7 +103,7 @@ def run(
         console.rule(f"[bold cyan]run {run_id}[/] — [magenta]{m}[/]")
         done = threading.Event()
         _cli_progress(bus, run_id, done)
-        runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=m, options=options))
+        runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=m, options=options), lock=lock)
         done.set()
         run = db.get_run(run_id)
         console.print(f"run [bold]{run_id}[/] → [{_status_color(run['status'])}]{run['status']}[/]")
