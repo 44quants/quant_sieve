@@ -800,6 +800,15 @@ async function viewDashboard() {
 
     function paintBody() {
       tbody.innerHTML = "";
+      // overall first — same priority as the horizontal layout's first score column
+      tbody.append(el("tr", { class: "vcat-head" },
+        el("th", null, "overall"),
+        models.map(m => {
+          const v = agg(m).overall;
+          return el("td", { class: "num" },
+            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)),
+            agg(m).anyHuman ? ovMark("some case scores overridden by human review / judge") : null);
+        })));
       const groups = [];
       colTests.forEach(ct => {
         if (!groups.length || groups[groups.length - 1].cat !== ct.cat)
@@ -830,14 +839,6 @@ async function viewDashboard() {
             })));
         });
       });
-      tbody.append(el("tr", { class: "vcat-head" },
-        el("th", null, "overall"),
-        models.map(m => {
-          const v = agg(m).overall;
-          return el("td", { class: "num" },
-            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)),
-            agg(m).anyHuman ? ovMark("some case scores overridden by human review / judge") : null);
-        })));
     }
     tblBox.append(el("div", { class: "card table-scroll" }, tbl));
     paintArrows();
