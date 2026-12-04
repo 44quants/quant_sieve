@@ -1078,16 +1078,32 @@ async function viewLaunch() {
   const grid = el("div", { class: "launch-grid" });
   const left = el("div"), right = el("div");
 
+  const selLinks = (cbs, extra) => el("span", { class: "sel-links" },
+    el("a", { href: "#", onclick: e => { e.preventDefault(); Object.values(cbs).forEach(c => c.checked = true); extra?.(); } }, "all"),
+    " · ",
+    el("a", { href: "#", onclick: e => { e.preventDefault(); Object.values(cbs).forEach(c => c.checked = false); extra?.(); } }, "none"));
+
   // tests picker grouped by category
   const byCat = {};
   tests.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
   const testCbs = {};
+  const ctxHint = el("span", { class: "dim", style: "font-size:11px" });
+  const testsById = new Map(tests.map(t => [t.id, t]));
+  function onTestPick() {
+    const anyOpencode = Object.entries(testCbs).some(([id, c]) => c.checked && testsById.get(id)?.runner === "opencode");
+    ctxHint.textContent = anyOpencode
+      ? " · opencode tests default to 16384 — leave num_ctx blank to keep it"
+      : "";
+  }
   for (const cat of Object.keys(byCat).sort()) {
-    const g = el("div", { class: "pick-group" }, el("h4", null, cat));
+    const catCbs = {};
+    const g = el("div", { class: "pick-group" },
+      el("h4", null, cat, " ", selLinks(catCbs, onTestPick)));
     byCat[cat].forEach(t => {
       const cb = el("input", { type: "checkbox" });
       cb.checked = preTests.includes(t.id);
-      testCbs[t.id] = cb;
+      cb.addEventListener("change", onTestPick);
+      testCbs[t.id] = cb; catCbs[t.id] = cb;
       g.append(el("label", { class: "checkline" }, cb,
         el("span", null, `${t.name} `, el("span", { class: "dim mono" }, `${t.id} · ${t.n_cases}c`),
            el("span", { class: "chip runner-" + t.runner, style: "margin-left:6px" }, t.runner))));
@@ -1095,47 +1111,141 @@ async function viewLaunch() {
     left.append(g);
   }
 
-  // models picker
+  // models picker — paintable so it can refresh after a pull
   const modelCbs = {};
-  const mGroup = el("div", { class: "pick-group" }, el("h4", null, "ollama models"));
-  if (!models.length) mGroup.append(el("p", { class: "dim" }, "No models pulled. `ollama pull <model>` first."));
-  models.forEach(m => {
-    const cb = el("input", { type: "checkbox" });
-    cb.checked = preModels.includes(m.name);
-    modelCbs[m.name] = cb;
-    mGroup.append(el("label", { class: "model-row" }, cb,
-      el("span", { class: "mname" }, m.name),
-      el("span", { class: "mmeta" },
-        el("span", { class: "chip" }, m.quant || "?"),
-        el("span", { class: "chip" }, m.parameter_size || "?"),
-        el("span", { class: "chip" }, m.size_gb + "GB"))));
-  });
+  const mGroup = el("div", { class: "pick-group" });
+  function paintModels(list) {
+    const was = Object.fromEntries(Object.entries(modelCbs).map(([k, c]) => [k, c.checked]));
+    mGroup.innerHTML = "";
+    mGroup.append(el("h4", null, "ollama models ", selLinks(modelCbs)));
+    for (const k of Object.keys(modelCbs)) delete modelCbs[k];
+    if (!list.length) mGroup.append(el("p", { class: "dim" }, "No models pulled yet — pull one below."));
+    list.forEach(m => {
+      const cb = el("input", { type: "checkbox" });
+      cb.checked = preModels.includes(m.name) || was[m.name] || false;
+      modelCbs[m.name] = cb;
+      mGroup.append(el("label", { class: "model-row" }, cb,
+        el("span", { class: "mname" }, m.name),
+        el("span", { class: "mmeta" },
+          el("span", { class: "chip" }, m.quant || "?"),
+          el("span", { class: "chip" }, m.parameter_size || "?"),
+          el("span", { class: "chip" }, m.size_gb + "GB"))));
+    });
+  }
+  paintModels(models);
   right.append(mGroup);
 
-  // options
-  const oSeed = el("input", { type: "number", value: "42" });
-  const oTemp = el("input", { type: "number", step: "0.1", value: "0" });
-  const oCtx = el("input", { type: "number", value: "8192" });
-  const oTimeout = el("input", { type: "number", value: "900" });
-  right.append(el("div", { class: "pick-group" }, el("h4", null, "run options"),
-    el("div", { class: "form-row" },
-      el("div", { class: "field" }, el("label", null, "seed"), oSeed),
-      el("div", { class: "field" }, el("label", null, "temperature"), oTemp),
-      el("div", { class: "field" }, el("label", null, "num_ctx"), oCtx),
-      el("div", { class: "field" }, el("label", null, "timeout s"), oTimeout))));
+  // ---- pull a model from the ollama registry
+  const pullRows = {};
+  const pullsBox = el("div");
+  const tagInp = el("input", { placeholder: "model name — llama3.1, gemma3, SpeakLeash/…" });
+  const tagsBox = el("div", { class: "tag-results" });
+  const pullMsg = el("div", { style: "margin-top:6px" });
+  async function findTags() {
+    const name = tagInp.value.trim();
+    if (!name) return;
+    tagsBox.innerHTML = "";
+    tagsBox.append(el("div", { class: "dim", style: "font-size:11px" }, "querying registry…"));
+    try {
+      const r = await api.get("/api/registry/tags?name=" + encodeURIComponent(name));
+      tagsBox.innerHTML = "";
+      if (!r.tags.length) { tagsBox.append(el("div", { class: "dim" }, "no tags")); return; }
+      const chipWrap = el("div", { class: "tag-results" });
+      const fInp = el("input", { placeholder: "filter tags — e.g. q4_K_M", style: "width:170px" });
+      const note = el("div", { class: "dim", style: "font-size:11px;margin:4px 0" });
+      const paint = () => {
+        const f = fInp.value.trim().toLowerCase();
+        const rows = r.tags.filter(t => !f || t.tag.includes(f));
+        chipWrap.innerHTML = "";
+        note.textContent = `${rows.length}/${r.tags.length} tags — click to pull`;
+        rows.slice(0, 80).forEach(row => {
+          const full = name + ":" + row.tag;
+          const meta = [row.size, (row.ctx || "").replace(" context window", "")].filter(Boolean).join(" · ");
+          const b = el("button", { type: "button", class: "chip facet-chip", title: "pull " + full },
+            row.tag, meta ? el("span", { class: "dim", style: "margin-left:5px" }, meta) : null);
+          b.onclick = async () => {
+            try { await api.post("/api/models/pull", { name: full }); b.classList.add("on"); b.disabled = true; refreshPulls(); }
+            catch (e) { toast(e.message, "err"); }
+          };
+          chipWrap.append(b);
+        });
+      };
+      fInp.addEventListener("input", paint);
+      tagsBox.append(el("div", { class: "btn-row", style: "margin:4px 0" }, fInp), note, chipWrap);
+      paint();
+    } catch (e) {
+      tagsBox.innerHTML = "";
+      tagsBox.append(el("div", { class: "err-list" }, "✗ " + e.message));
+    }
+  }
+  function refreshPulls() {
+    api.get("/api/models/pulls").then(({ pulls }) => {
+      pullsBox.innerHTML = "";
+      for (const [name, st] of Object.entries(pulls)) {
+        const row = pullRows[name] = pullRows[name] || el("div", { class: "pull-row" });
+        row.innerHTML = "";
+        row.append(
+          el("span", { class: "mono", style: "font-size:11px" }, name),
+          el("span", { class: "tail" },
+            el("span", { class: "dim", style: "font-size:10.5px" }, st.status + (st.pct != null ? ` ${st.pct}%` : "")),
+            el("span", { class: "track", style: "width:60px" },
+               el("span", { class: "fill", style: `width:${st.pct ?? 0}%` }))));
+        pullsBox.append(row);
+      }
+    }).catch(() => {});
+  }
+  tagInp.addEventListener("keydown", e => { if (e.key === "Enter") findTags(); });
+  const pullBox = el("details", { class: "pick-group pull-box" },
+    el("summary", null, "⬇ pull a model from the ollama registry"),
+    el("div", { style: "margin-top:8px" },
+      el("div", { class: "btn-row" }, tagInp,
+        el("button", { type: "button", onclick: findTags }, "find tags")),
+      tagsBox, pullMsg, pullsBox));
+  right.append(pullBox);
+  refreshPulls();
 
-  const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" }, "◈ Launch");
+  // pull progress → live update + refresh model list on completion
+  const onPull = ev => {
+    if (ev.type === "pull_progress") refreshPulls();
+    if (ev.type === "pull_done") {
+      refreshPulls();
+      if (ev.ok) api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
+      else toast(`pull ${ev.model} failed: ${ev.error || "?"}`, "err");
+    }
+  };
+  busListeners.add(onPull);
+  routeCleanup = () => busListeners.delete(onPull);
+
+  // options — blank = use each test's own defaults (agentic ships 16384 ctx)
+  const oSeed = el("input", { type: "number", placeholder: "42" });
+  const oTemp = el("input", { type: "number", step: "0.1", placeholder: "0" });
+  const oCtx = el("input", { type: "number", placeholder: "test default" });
+  const oTimeout = el("input", { type: "number", placeholder: "900" });
+  const optField = (labelText, inp, tip) => el("div", { class: "field" },
+    el("label", { title: tip }, labelText), inp);
+  right.append(el("div", { class: "pick-group" },
+    el("h4", null, "run options ", el("span", { class: "dim", style: "font-weight:400;font-size:10px" }, "blank = per-test defaults")),
+    el("div", { class: "form-row" },
+      optField("seed", oSeed, "reproducibility — same seed = same sampled params + same model sampling"),
+      optField("temperature", oTemp, "0 = deterministic output. Keep 0 for benchmarks."),
+      optField("num_ctx", oCtx, "context window in tokens — how much prompt+history the model sees. Bigger = more VRAM + slower. Agentic (opencode) tests want ≥16384; they ship it as their default, so leave blank."),
+      optField("timeout s", oTimeout, "per-case wall-clock limit. Thinking models can need ≥600–900s.")),
+    el("div", { class: "dim", style: "font-size:11px" }, "tip: fill only what you want to override", ctxHint)));
+
+  const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" }, "🚀 Launch");
   const msg = el("div", { style: "margin-top:10px" });
   launchBtn.onclick = async () => {
     const selT = Object.entries(testCbs).filter(([, c]) => c.checked).map(([k]) => k);
     const selM = Object.entries(modelCbs).filter(([, c]) => c.checked).map(([k]) => k);
     if (!selT.length || !selM.length) { msg.innerHTML = ""; msg.append(el("div", { class: "notice warn" }, "Select at least one test and one model.")); return; }
     launchBtn.disabled = true;
+    const options = {};
+    if (oSeed.value !== "") options.seed = +oSeed.value;
+    if (oTemp.value !== "") options.temperature = +oTemp.value;
+    if (oCtx.value !== "") options.num_ctx = +oCtx.value;
+    if (oTimeout.value !== "") options.timeout_s = +oTimeout.value;
     try {
-      const r = await api.post("/api/launch", {
-        tests: selT, models: selM,
-        options: { seed: +oSeed.value, temperature: +oTemp.value, num_ctx: +oCtx.value, timeout_s: +oTimeout.value },
-      });
+      const r = await api.post("/api/launch", { tests: selT, models: selM, options });
       location.hash = "#/run/" + r.run_ids[0];
     } catch (e) {
       msg.innerHTML = ""; msg.append(el("div", { class: "notice err" }, e.message));
@@ -1143,9 +1253,11 @@ async function viewLaunch() {
     }
   };
   right.append(launchBtn, msg);
-  grid.append(el("div", null, el("h2", { style: "margin-top:0" }, "tests"), left),
+  grid.append(el("div", null,
+              el("h2", { style: "margin-top:0" }, "tests ", selLinks(testCbs, onTestPick)), left),
             el("div", null, el("h2", { style: "margin-top:0" }, "models"), right));
   app.append(grid);
+  onTestPick();
 }
 
 // ---------------------------------------------------------- runs list

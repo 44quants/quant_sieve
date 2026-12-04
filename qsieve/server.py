@@ -8,9 +8,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
+import httpx
 import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -51,6 +53,10 @@ class ReviewBody(BaseModel):
     note: str | None = None
 
 
+class PullBody(BaseModel):
+    name: str
+
+
 class AppState:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -59,10 +65,46 @@ class AppState:
         self.tests, self.test_errors = load_all(cfg.test_dirs())
         self.runner = Runner(cfg, self.db, self.tests, self.bus)
         self.ollama = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
+        self.pulls: dict[str, dict] = {}
 
     def reload_tests(self) -> None:
         self.tests, self.test_errors = load_all(self.cfg.test_dirs())
         self.runner.tests = self.tests
+
+
+def _pull_worker(state: "AppState", name: str) -> None:
+    """Stream `ollama pull` progress through the daemon's /api/pull endpoint."""
+    st = state.pulls[name]
+    layers: dict[str, tuple[int, int]] = {}
+    try:
+        with httpx.Client(timeout=None) as cli:
+            with cli.stream("POST", state.cfg.ollama_url + "/api/pull",
+                            json={"name": name, "stream": True}) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line.strip():
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if "error" in msg:
+                        raise RuntimeError(msg["error"])
+                    st["status"] = msg.get("status", "pulling")
+                    if msg.get("total"):
+                        layers[msg.get("digest", "?")] = (msg.get("completed", 0), msg["total"])
+                        tot = sum(t for _, t in layers.values())
+                        done = sum(c for c, _ in layers.values())
+                        st["pct"] = round(done / tot * 100, 1) if tot else None
+                    state.bus.publish({"type": "pull_progress", "model": name,
+                                       "status": st["status"], "pct": st["pct"]})
+                    if msg.get("status") == "success":
+                        break
+        st.update(status="done", pct=100)
+        state.bus.publish({"type": "pull_done", "model": name, "ok": True})
+    except Exception as e:
+        st["status"] = f"error: {e}"
+        state.bus.publish({"type": "pull_done", "model": name, "ok": False, "error": str(e)})
 
 
 def _spec_summary(t: TestSpec) -> dict[str, Any]:
@@ -271,6 +313,69 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 for m in models
             ]
         }
+
+    # ---- registry browse + pull
+
+    _TAG_LINK = r'([A-Za-z0-9][A-Za-z0-9._-]*)"'
+    _TAG_META = re.compile(
+        r'font-mono">\s*([0-9a-f]{8,})</span>\s*•\s*'
+        r'([\d.]+\s*[GMK]B)\s*•\s*([^<]*context window)?')
+
+    @app.get("/api/registry/tags")
+    def registry_tags(name: str):
+        """List available tags for a model — scraped from ollama.com (the OCI
+        registry has no tag-listing endpoint)."""
+        ns_name = name.strip().lower()
+        if not ns_name:
+            raise HTTPException(400, "name required")
+        path = ns_name if "/" in ns_name else f"library/{ns_name}"
+        try:
+            r = httpx.get(f"https://ollama.com/{path}/tags", timeout=20,
+                          follow_redirects=True,
+                          headers={"User-Agent": "Mozilla/5.0"})
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"registry unreachable: {e}")
+        if r.status_code == 404:
+            raise HTTPException(404, f"'{name}' not found in the ollama registry")
+        r.raise_for_status()
+        html = r.text
+        rows: dict[str, dict] = {}
+        for m in re.finditer(rf'/{re.escape(path)}:{_TAG_LINK}', html):
+            tag = m.group(1)
+            if tag in rows:
+                continue
+            seg = html[m.end():m.end() + 2000]
+            meta = _TAG_META.search(seg)
+            rows[tag] = {
+                "tag": tag,
+                "digest": meta.group(1) if meta else "",
+                "size": meta.group(2) if meta else "",
+                "ctx": meta.group(3) if meta else "",
+            }
+        def _tagkey(row):
+            t = row["tag"]
+            if t == "latest":
+                return (0, 0, "")
+            sm = re.match(r"([\d.]+)([bBmM])", t)
+            size = float(sm.group(1)) * (1000 if sm.group(2).lower() == "b" else 1) if sm else 0
+            return (1, size, t)
+        return {"name": name, "tags": sorted(rows.values(), key=_tagkey)}
+
+    @app.post("/api/models/pull")
+    def pull_model(body: PullBody):
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(400, "model name required")
+        cur = state.pulls.get(name)
+        if cur and cur["status"] not in ("done",) and not cur["status"].startswith("error"):
+            return {"ok": True, "already_pulling": True}
+        state.pulls[name] = {"status": "starting", "pct": None}
+        threading.Thread(target=_pull_worker, args=(state, name), daemon=True).start()
+        return {"ok": True}
+
+    @app.get("/api/models/pulls")
+    def list_pulls():
+        return {"pulls": state.pulls}
 
     # ------------------------------------------------------------ runs
 

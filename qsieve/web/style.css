@@ -182,6 +182,17 @@ button.chip:hover { border-color: var(--accent); }
   overflow-wrap: anywhere; font-family: var(--mono);
 }
 .modal-case > div:last-child { margin: 2px 9px 8px; }
+
+/* ---------- launch: select links / model pull ---------- */
+.sel-links { font-size: 10.5px; font-weight: 400; margin-left: 6px; }
+.sel-links a { color: var(--dim); text-decoration: none; }
+.sel-links a:hover { color: var(--accent); }
+h2 .sel-links a { font-family: var(--mono); }
+.pull-box { margin-top: 10px; }
+.pull-box summary { cursor: pointer; color: var(--accent); font-size: 12px; font-family: var(--mono); }
+.tag-results { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.pull-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
+.pull-row .tail { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .status { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
 .status.scored, .status.completed { color: var(--green); }
 .status.needs_review { color: var(--yellow); }
