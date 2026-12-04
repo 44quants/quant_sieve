@@ -1475,13 +1475,20 @@ async function viewLaunch() {
         yes.onclick = async () => {
           yes.disabled = true;
           try {
-            await api.del("/api/models/" + encodeURIComponent(m.name));
+            const r = await api.del("/api/models/" + encodeURIComponent(m.name));
+            if (r.shared_with?.length) toast("entry removed — weights kept on disk (shared by " + r.shared_with.join(", ") + ")");
+            else toast(m.name + " deleted — weights freed from disk");
             api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
             paintArchived();
           } catch (err) { toast(err.message, "err"); yes.disabled = false; }
         };
+        const sharers = m.shared_with || [];
+        const warnText = sharers.length
+          ? "⚠ this entry shares its weights with " + sharers.join(", ") +
+            " — deleting removes the entry only; the weights stay on disk and the other versions keep working. Benchmark results are archived, not deleted."
+          : "⚠ removes the model and its ~" + m.size_gb + "GB of weights from disk — every tool loses it (qsieve, opencode, other apps). Benchmark results are archived, not deleted — restorable below.";
         warn.append(
-          el("span", null, "⚠ removes the model from the ollama daemon — every tool loses it (qsieve, opencode, other apps). Benchmark results are archived, not deleted — restorable below."),
+          el("span", null, warnText),
           el("span", { class: "btn-row", style: "margin-top:5px" }, yes, no));
       };
       mGroup.append(wrap);

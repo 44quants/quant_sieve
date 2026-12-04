@@ -354,12 +354,41 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ models
 
+    _BLOB_RE = re.compile(r"^FROM\s+\S*?/blobs/(sha256-\w+)", re.M)
+
+    def _model_blobs(models):
+        """model name -> set of blob digests backing it (from its Modelfile
+        FROM lines). Alias/variant entries share the same weight blobs —
+        deleting one frees disk only when it's the last entry using them."""
+        out = {}
+        for m in models:
+            name = m.get("name")
+            if not name:
+                continue
+            try:
+                r = httpx.post(state.cfg.ollama_url + "/api/show",
+                               json={"name": name}, timeout=10)
+                mf = r.json().get("modelfile", "") if r.status_code == 200 else ""
+            except httpx.HTTPError:
+                mf = ""
+            out[name] = set(_BLOB_RE.findall(mf))
+        return out
+
+    def _shared_with(blobs):
+        """model name -> sorted list of other entries sharing ≥1 blob."""
+        return {
+            name: sorted(o for o, d in blobs.items()
+                         if o != name and d & digs)
+            for name, digs in blobs.items()
+        }
+
     @app.get("/api/models")
     def list_models():
         try:
             models = state.ollama.list_models()
         except Exception as e:
             raise HTTPException(502, f"ollama unreachable: {e}")
+        shared = _shared_with(_model_blobs(models))
         return {
             "models": [
                 {
@@ -369,6 +398,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "quant": (m.get("details") or {}).get("quantization_level", ""),
                     "family": (m.get("details") or {}).get("family", ""),
                     "modified_at": m.get("modified_at", ""),
+                    "shared_with": shared.get(m.get("name"), []),
                 }
                 for m in models
             ]
@@ -490,6 +520,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.delete("/api/models/{name:path}")
     def delete_model(name: str):
         try:
+            models = state.ollama.list_models()
+        except Exception as e:
+            raise HTTPException(502, f"ollama unreachable: {e}")
+        # Check before deleting whether other entries share this model's
+        # weight blobs — ollama only prunes unreferenced blobs, so deleting
+        # one entry of a variant family frees ~0 disk.
+        shared = _shared_with(_model_blobs(models)).get(name, [])
+        try:
             r = httpx.request("DELETE", state.cfg.ollama_url + "/api/delete",
                               json={"name": name}, timeout=30)
         except httpx.HTTPError as e:
@@ -499,7 +537,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if r.status_code >= 400:
             raise HTTPException(r.status_code, f"ollama delete failed: {r.text[:200]}")
         state.db.archive_model(name)  # benchmark data hidden, not deleted
-        return {"ok": True}
+        return {"ok": True, "shared_with": shared}
 
     @app.get("/api/models/archived")
     def archived_models():
