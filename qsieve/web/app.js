@@ -161,15 +161,16 @@ async function cellModal(m, t, cell) {
           el("span", { class: "dim" }, "▾"))));
       const gd = r ? JSON.parse(r.grader_detail_json || "{}") : {};
       const prompt = r?.prompt_rendered || sc?.prompt || "";
-      det2.append(
+      det2.append(...[
         prompt ? [el("label", null, "prompt"), el("pre", { class: "modal-pre" }, prompt)] : null,
-        r ? [el("label", null, `response — ${r.model || m.model}`),
+        r ? [el("label", null, `response — ${m.model}`),
              el("pre", { class: "modal-pre" }, r.response || "(empty)")] : null,
         r?.error ? el("div", { class: "s-bad mono", style: "font-size:11px" }, "error: " + r.error) : null,
         !r && sc ? el("div", { class: "dim mono", style: "font-size:11px" }, `grader: ${sc.grader.kind}`) : null,
         Object.keys(gd).length ? el("div", { class: "dim mono", style: "font-size:11px" },
           Object.entries(gd).filter(([k]) => ["expected", "found", "pattern", "passed", "reason"].includes(k))
-            .map(([k, v]) => `${k}=${typeof v === "string" ? v.slice(0, 60) : v}`).join(" · ")) : null);
+            .map(([k, v]) => `${k}=${typeof v === "string" ? v.slice(0, 60) : v}`).join(" · ")) : null,
+      ].flat().filter(Boolean));
       casesBox.append(det2);
     });
   })();
