@@ -171,7 +171,11 @@ async function cellModal(m, t, cell, lbModels) {
           el("span", { class: "score-num " + scoreClass(c.score), style: "font-size:26px" }, fmtScore(c.score)),
           el("span", { class: "dim" },
              ` · ${c.n} case(s)` + (c.pending ? ` · ${c.pending}⧖ awaiting review` : "")))
-      : el("div", { class: "dim" }, `no completed run for ${name} × this test yet`));
+      : el("div", { class: "blank" },
+          el("span", { class: "blank-glyph" }, "∅"),
+          el("div", null,
+            el("div", { class: "blank-title" }, "no data"),
+            el("div", { class: "dim" }, `${name} hasn't run this test — rerun below to fill this cell`))));
     runLinkBox.innerHTML = "";
     if (c?.run_id) runLinkBox.append(el("div", { style: "margin:8px 0" },
       el("a", { class: "btn", href: "#/run/" + c.run_id },
@@ -190,9 +194,15 @@ async function cellModal(m, t, cell, lbModels) {
     const ids = [...specCases.map(c2 => c2.id),
                  ...Object.keys(results).filter(id => !specCases.some(s => s.id === id))];
     casesBox.innerHTML = "";
-    if (!ids.length) { casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "no case data")); return; }
+    if (!ids.length) {
+      casesBox.append(el("div", { class: "blank" },
+        el("span", { class: "blank-glyph" }, "∅"),
+        el("div", null, el("div", { class: "blank-title" }, "no case data"))));
+      return;
+    }
     casesBox.append(el("div", { class: "dim", style: "font-size:11px;margin:10px 0 4px" },
-      `cases — expand to see prompt + ${run ? "response" : "grading info"}`));
+      c ? `cases — expand to see prompt + ${run ? "response" : "grading info"}`
+        : `cases — preview · ${name} hasn't run this test`));
     ids.forEach(cid => {
       const sc = specCases.find(x => x.id === cid), r = results[cid];
       const score = r ? (r.score_human ?? r.score_auto) : null;
@@ -203,7 +213,8 @@ async function cellModal(m, t, cell, lbModels) {
       });
       det2.append(el("summary", null,
         el("span", { class: "cid" }, cid),
-        r ? el("span", { class: "status " + r.status }, r.status) : null,
+        r ? el("span", { class: "status " + r.status }, r.status)
+          : el("span", { class: "status dim" }, "not run"),
         el("span", { class: "tail" },
           score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
           r?.tps ? el("span", { class: "dim mono" }, `${r.tps} t/s`) : null,
@@ -589,6 +600,9 @@ async function viewDashboard() {
 
   // ================================================== horizontal: models as rows
   function renderHorizontal(colTests, visModels) {
+    // a vertical-mode sort key (a model name or "test") is meaningless here — reset
+    const sortable = new Set(["model", "quant", "params", "tps", "ttft", "overall", ...colTests.map(ct => ct.id)]);
+    if (!sortable.has(lbSort.key)) lbSort = { key: "overall", dir: -1 };
     const cols = [
       { key: "model", label: "model" },
       { key: "quant", label: "quant", cls: "hide-sm" },
@@ -688,6 +702,10 @@ async function viewDashboard() {
     // columns: selected models, best overall first
     const models = visModels.slice().sort((a, b) =>
       (agg(b).overall ?? -1) - (agg(a).overall ?? -1) || a.model.localeCompare(b.model));
+    // a horizontal-mode sort key (overall, test-id, tps…) is meaningless here —
+    // default rows to the best model's scores, and show its arrow
+    if (lbSort.key !== "test" && !models.some(m => m.model === lbSort.key))
+      lbSort = { key: models[0]?.model || "test", dir: -1 };
     const tbl = el("table");
     const arrows = {};
     const mkTh = (key, content, cls) => {
