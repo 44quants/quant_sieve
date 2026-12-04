@@ -1535,29 +1535,74 @@ async function viewLaunch() {
 }
 
 // ---------------------------------------------------------- runs list
+let runsSort = { key: "created", dir: -1 };
+const _STATUS_RANK = { running: 0, queued: 1, needs_review: 2, error: 3, aborted: 4, completed: 5 };
+const runsVal = (r, key) => {
+  switch (key) {
+    case "run": return r.created_at || "";
+    case "model": return (r.model || "").toLowerCase();
+    case "status": return _STATUS_RANK[r.status] ?? 9;
+    case "progress": return r.n_cases ? r.n_done / r.n_cases : null;
+    case "tests": return JSON.parse(r.test_ids_json || "[]").length;
+    case "created": return r.created_at || "";
+    default: return null;
+  }
+};
+
 async function viewRuns() {
   setActiveNav("runs");
   app.innerHTML = "";
   const { runs } = await api.get("/api/runs");
   app.append(el("div", { class: "page-head" }, el("h1", null, "Runs")));
   const tbl = el("table");
-  tbl.append(el("thead", null, el("tr", null,
-    ["run", "model", "status", "progress", "tests", "created"].map(h => el("th", null, h)))));
+  const arrows = {};
+  const cols = [
+    { key: "run", label: "run" }, { key: "model", label: "model" },
+    { key: "status", label: "status" }, { key: "progress", label: "progress" },
+    { key: "tests", label: "tests" }, { key: "created", label: "created" },
+  ];
   const tb = el("tbody");
-  runs.forEach(r => {
-    const tr = el("tr", null,
-      el("td", { class: "mono" }, r.id),
-      el("td", { class: "model-name" }, r.model),
-      el("td", null, el("span", { class: "status " + r.status }, r.status)),
-      el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`),
-      el("td", { class: "dim" }, JSON.parse(r.test_ids_json || "[]").join(", ").slice(0, 60)),
-      el("td", { class: "dim mono" }, (r.created_at || "").slice(0, 19).replace("T", " ")));
-    tr.style.cursor = "pointer";
-    tr.onclick = () => location.hash = "#/run/" + r.id;
-    tb.append(tr);
-  });
+  function paintArrows() {
+    for (const [k, s] of Object.entries(arrows))
+      s.textContent = runsSort.key === k ? (runsSort.dir < 0 ? " ▾" : " ▴") : "";
+  }
+  tbl.append(el("thead", null, el("tr", null, cols.map(c => {
+    const a = el("span", { class: "sort-arrow" });
+    arrows[c.key] = a;
+    const th = el("th", { class: "sortable", title: "click to sort" }, c.label, a);
+    th.onclick = () => {
+      if (runsSort.key === c.key) runsSort.dir *= -1;
+      else runsSort = { key: c.key, dir: c.key === "model" || c.key === "status" ? 1 : -1 };
+      paintArrows(); renderRows();
+    };
+    return th;
+  }))));
+  function renderRows() {
+    tb.innerHTML = "";
+    runs.slice().sort((a, b) => {
+      const av = runsVal(a, runsSort.key), bv = runsVal(b, runsSort.key);
+      if (av == null && bv == null) return (b.created_at || "").localeCompare(a.created_at || "");
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
+      return runsSort.dir * d || (b.created_at || "").localeCompare(a.created_at || "");
+    }).forEach(r => {
+      const tr = el("tr", null,
+        el("td", { class: "mono" }, r.id),
+        el("td", { class: "model-name" }, r.model),
+        el("td", null, el("span", { class: "status " + r.status }, r.status)),
+        el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`),
+        el("td", { class: "dim" }, JSON.parse(r.test_ids_json || "[]").join(", ").slice(0, 60)),
+        el("td", { class: "dim mono" }, (r.created_at || "").slice(0, 19).replace("T", " ")));
+      tr.style.cursor = "pointer";
+      tr.onclick = () => location.hash = "#/run/" + r.id;
+      tb.append(tr);
+    });
+  }
   tbl.append(tb);
   app.append(el("div", { class: "card table-scroll" }, tbl));
+  paintArrows();
+  renderRows();
 }
 
 // ---------------------------------------------------------- run detail (live)
