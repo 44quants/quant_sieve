@@ -1770,8 +1770,24 @@ async function viewRuns() {
     };
     return th;
   }))));
+  // live state per run — fed by SSE, painted into the progress cell
+  const live = {};      // run_id -> {cur, tok, _t}
+  const rowRefs = {};   // run_id -> {prog, stat}
+  function paintLive(rid) {
+    const rr = rowRefs[rid], s = live[rid];
+    if (!rr) return;
+    const r = runs.find(x => x.id === rid);
+    rr.prog.innerHTML = "";
+    rr.prog.append(
+      el("span", { class: "mono dim" }, `${r ? r.n_done : "?"}/${r ? r.n_cases : "?"}`),
+      s ? el("span", { class: "live-cur" }, ` ▶ ${s.cur} +${s.tok}tok`) : null);
+  }
+  function refreshRuns() {
+    api.get("/api/runs").then(d => { runs.length = 0; runs.push(...d.runs); renderRows(); }).catch(() => {});
+  }
   function renderRows() {
     tb.innerHTML = "";
+    for (const k of Object.keys(rowRefs)) delete rowRefs[k];
     runs.slice().sort((a, b) => {
       const av = runsVal(a, runsSort.key), bv = runsVal(b, runsSort.key);
       if (av == null && bv == null) return (b.created_at || "").localeCompare(a.created_at || "");
@@ -1780,22 +1796,50 @@ async function viewRuns() {
       const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
       return runsSort.dir * d || (b.created_at || "").localeCompare(a.created_at || "");
     }).forEach(r => {
+      const statTd = el("td", null, el("span", { class: "status " + r.status }, r.status));
+      const progTd = el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`);
+      rowRefs[r.id] = { prog: progTd, stat: statTd };
       const tr = el("tr", null,
         el("td", { class: "mono" }, r.id),
         el("td", { class: "model-name" }, r.model),
-        el("td", null, el("span", { class: "status " + r.status }, r.status)),
-        el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`),
+        statTd, progTd,
         el("td", { class: "dim" }, JSON.parse(r.test_ids_json || "[]").join(", ").slice(0, 60)),
         el("td", { class: "dim mono" }, (r.created_at || "").slice(0, 19).replace("T", " ")));
       tr.style.cursor = "pointer";
       tr.onclick = () => location.hash = "#/run/" + r.id;
       tb.append(tr);
+      if (live[r.id]) paintLive(r.id);
     });
   }
   tbl.append(tb);
   app.append(el("div", { class: "card table-scroll" }, tbl));
   paintArrows();
   renderRows();
+
+  // SSE — rows update in place: status flips, progress counts up, the
+  // running case shows live (test/case · +N tok as deltas stream in)
+  const listener = ev => {
+    if (ev.type === "run_start" || ev.type === "run_done") { refreshRuns(); return; }
+    if (!ev.run_id) return;
+    if (ev.type === "case_start") {
+      live[ev.run_id] = { cur: `${ev.test_id}/${ev.case_id}`, tok: 0, _t: 0 };
+      const rr = rowRefs[ev.run_id];
+      if (rr) { rr.stat.innerHTML = ""; rr.stat.append(el("span", { class: "status running" }, "running")); }
+      paintLive(ev.run_id);
+    } else if (ev.type === "delta") {
+      // lazily populate — the page may have opened mid-case, missing case_start
+      const s = live[ev.run_id] || (live[ev.run_id] =
+        { cur: `${ev.test_id}/${ev.case_id}`, tok: 0, _t: 0 });
+      s.tok++;
+      if (Date.now() - s._t > 400) { s._t = Date.now(); paintLive(ev.run_id); }   // ~2fps, not per-token
+    } else if (ev.type === "case_done") {
+      const r = runs.find(x => x.id === ev.run_id);
+      if (r && r.n_done < r.n_cases) r.n_done++;
+      paintLive(ev.run_id);
+    }
+  };
+  busListeners.add(listener);
+  routeCleanup = () => busListeners.delete(listener);
 }
 
 // ---------------------------------------------------------- run detail (live)
