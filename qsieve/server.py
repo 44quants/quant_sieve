@@ -417,6 +417,19 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def list_pulls():
         return {"pulls": state.pulls}
 
+    @app.delete("/api/models/{name:path}")
+    def delete_model(name: str):
+        try:
+            r = httpx.request("DELETE", state.cfg.ollama_url + "/api/delete",
+                              json={"name": name}, timeout=30)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"ollama daemon unreachable: {e}")
+        if r.status_code == 404:
+            raise HTTPException(404, f"model '{name}' not found")
+        if r.status_code >= 400:
+            raise HTTPException(r.status_code, f"ollama delete failed: {r.text[:200]}")
+        return {"ok": True}
+
     # ------------------------------------------------------------ runs
 
     @app.post("/api/launch")

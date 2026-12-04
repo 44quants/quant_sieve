@@ -1128,12 +1128,22 @@ async function viewLaunch() {
       const cb = el("input", { type: "checkbox" });
       cb.checked = preModels.includes(m.name) || was[m.name] || false;
       modelCbs[m.name] = cb;
+      const del = el("span", { class: "model-del", title: "delete model" }, "✕");
+      del.onclick = async e => {
+        e.preventDefault(); e.stopPropagation();
+        if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "sure?"; del.classList.add("armed"); return; }
+        try {
+          await api.del("/api/models/" + encodeURIComponent(m.name));
+          api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
+        } catch (err) { toast(err.message, "err"); del.dataset.armed = ""; del.textContent = "✕"; del.classList.remove("armed"); }
+      };
       mGroup.append(el("label", { class: "model-row" }, cb,
         el("span", { class: "mname" }, m.name),
         el("span", { class: "mmeta" },
           el("span", { class: "chip" }, m.quant || "?"),
           el("span", { class: "chip" }, m.parameter_size || "?"),
-          el("span", { class: "chip" }, m.size_gb + "GB"))));
+          el("span", { class: "chip" }, m.size_gb + "GB"),
+          del)));
     });
   }
   paintModels(models);
@@ -1161,25 +1171,41 @@ async function viewLaunch() {
       const chipWrap = el("div", { class: "tag-results" });
       const fInp = el("input", { placeholder: "filter tags — e.g. q4_K_M", style: "width:170px" });
       const note = el("div", { class: "dim", style: "font-size:11px;margin:4px 0" });
+      const dlBar = el("div", { style: "margin:6px 0" });
+      const legend = r.tags.some(t => t.tag.includes("-it"))
+        ? el("div", { class: "dim", style: "font-size:10.5px;margin:2px 0 6px" },
+            "tag legend: it = instruction-tuned (chat) · bare = base model · q2_K…q8_0/fp16 = quantization (smaller = less VRAM, less quality)")
+        : null;
+      let selChip = null;
       const paint = () => {
         const f = fInp.value.trim().toLowerCase();
-        const rows = r.tags.filter(t => !f || t.tag.includes(f));
+        const rows = r.tags.filter(t => !f || t.tag.toLowerCase().includes(f));
         chipWrap.innerHTML = "";
-        note.textContent = `${rows.length}/${r.tags.length} tags — click to pull`;
+        note.textContent = `${rows.length}/${r.tags.length} tags — click to select`;
         rows.slice(0, 80).forEach(row => {
           const full = name + ":" + row.tag;
           const m = [row.size, (row.ctx || "").replace(" context window", "")].filter(Boolean).join(" · ");
-          const b = el("button", { type: "button", class: "chip facet-chip", title: "pull " + full },
+          const b = el("button", { type: "button", class: "chip facet-chip", title: "select " + full },
             row.tag, m ? el("span", { class: "dim", style: "margin-left:5px" }, m) : null);
-          b.onclick = async () => {
-            try { await api.post("/api/models/pull", { name: full }); b.classList.add("on"); b.disabled = true; refreshPulls(); }
-            catch (e) { toast(e.message, "err"); }
+          b.onclick = () => {
+            selChip?.classList.remove("on");
+            selChip = b; b.classList.add("on");
+            dlBar.innerHTML = "";
+            const dl = el("button", { class: "primary", style: "padding:6px 14px" },
+              "⬇ pull " + full + (row.size ? " (" + row.size + ")" : ""));
+            dl.onclick = async () => {
+              dl.disabled = true;
+              try { await api.post("/api/models/pull", { name: full }); refreshPulls(); }
+              catch (e) { toast(e.message, "err"); dl.disabled = false; }
+            };
+            dlBar.append(dl);
           };
           chipWrap.append(b);
         });
       };
       fInp.addEventListener("input", paint);
-      tagsBox.append(el("div", { class: "btn-row", style: "margin:4px 0" }, fInp), note, chipWrap);
+      tagsBox.append(el("div", { class: "btn-row", style: "margin:4px 0" }, fInp), note,
+        legend, chipWrap, dlBar);
       paint();
     } catch (e) {
       tagsBox.innerHTML = "";

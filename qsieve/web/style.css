@@ -195,6 +195,9 @@ h2 .sel-links a { font-family: var(--mono); }
 .pull-row .tail { margin-left: auto; display: flex; align-items: center; gap: 8px; }
 .model-hit { padding: 6px 8px; margin: 4px 0; border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }
 .model-hit:hover { border-color: var(--accent); background: var(--bg3); }
+.model-del { cursor: pointer; color: var(--dim); font-size: 10px; padding: 0 2px; }
+.model-del:hover { color: var(--red); }
+.model-del.armed { color: var(--red); font-weight: 700; }
 .status { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
 .status.scored, .status.completed { color: var(--green); }
 .status.needs_review { color: var(--yellow); }
