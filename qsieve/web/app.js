@@ -372,10 +372,7 @@ async function viewDashboard() {
   const cats = {};
   tests.forEach(t => { (cats[t.category] = cats[t.category] || []).push(t.id); });
 
-  app.append(el("div", { class: "page-head" },
-    el("h1", null, "Compare", el("span", { class: "sub" }, "latest completed run per model × test")),
-    el("span", { class: "grow" }),
-    el("a", { class: "btn", href: "#/launch" }, "Launch a run →")));
+  app.append(el("div", { class: "page-head" }, el("h1", null, "Compare")));
 
   if (!lb.models.length) {
     app.append(el("div", { class: "card", style: "text-align:center;padding:50px" },
@@ -1254,7 +1251,7 @@ async function viewLaunch() {
   const preTests = hq.get("tests")?.split(",") || [];
   const preModels = hq.get("models")?.split(",") || [];
 
-  app.append(el("div", { class: "page-head" }, el("h1", null, "Launch benchmark", el("span", { class: "sub" }, "tests × models"))));
+  app.append(el("div", { class: "page-head" }, el("h1", null, "Launch benchmark")));
   const grid = el("div", { class: "launch-grid" });
   const left = el("div"), right = el("div");
 
