@@ -140,6 +140,7 @@ a.chip:hover { border-color: var(--accent); }
 .filter-card { padding: 10px 12px; margin-bottom: 10px; }
 .lb-search { flex: 1; min-width: 220px; }
 .facet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.facet-row .grow { flex: 1; }
 .facet-row + .facet-row { margin-top: 8px; }
 .facet { display: inline-flex; align-items: center; gap: 4px; }
 .facet-key { font-family: var(--mono); font-size: 10.5px; color: var(--fg3, #8a90a5); margin-right: 2px; }
@@ -334,6 +335,9 @@ input[type=range] { flex: 1; accent-color: var(--accent); height: 8px; padding: 
 
 .overall { font-weight: 700; }
 .cat-head th { color: var(--accent2); font-size: 10px; }
+.vcat-head th { text-align: left; color: var(--accent); font-size: 10.5px;
+  text-transform: uppercase; letter-spacing: .06em; padding: 10px 6px 4px; }
+.vcat-head td { padding-top: 10px; padding-bottom: 4px; }
 th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable:hover { color: var(--accent); }
 th.sortable .sort-arrow { color: var(--accent); font-size: 10px; }

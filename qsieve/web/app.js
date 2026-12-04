@@ -318,7 +318,8 @@ async function checkOllama() {
 
 // ---------------------------------------------------------- dashboard
 let lbSort = { key: "overall", dir: -1 }; // persists across navigation
-let lbFilter = { q: "", sel: {} };        // sel: {key: Set(values)} — "" q + {} sel = all tests
+let lbFilter = { q: "", sel: {}, models: null, orient: "h" };
+//   sel: {key: Set(values)} label facets · models: Set|null (null=all) · orient: h|v
 
 function parseLabelParam(raw) {
   // "origin:ai,domain:linguistics" → {origin: Set{ai}, domain: {linguistics}}
@@ -357,10 +358,13 @@ async function viewDashboard() {
   setActiveNav("dash");
   app.innerHTML = "";
 
-  // adopt filters from URL hash (#/?labels=a:b&q=x)
+  // adopt filters from URL hash (#/?labels=a:b&q=x&models=m1,m2&orient=v)
   const hq = new URLSearchParams(location.hash.split("?")[1] || "");
-  if (hq.has("labels") || hq.has("q"))
-    lbFilter = { q: hq.get("q") || "", sel: parseLabelParam(hq.get("labels")) };
+  if (hq.has("labels") || hq.has("q") || hq.has("models") || hq.has("orient")) {
+    lbFilter = { q: hq.get("q") || "", sel: parseLabelParam(hq.get("labels")),
+      models: hq.has("models") ? new Set(hq.get("models").split(",").filter(Boolean)) : null,
+      orient: hq.get("orient") === "v" ? "v" : "h" };
+  }
 
   const [lb, tdata] = await Promise.all([api.get("/api/leaderboard"), api.get("/api/tests")]);
   const tests = tdata.tests;
@@ -369,7 +373,7 @@ async function viewDashboard() {
   tests.forEach(t => { (cats[t.category] = cats[t.category] || []).push(t.id); });
 
   app.append(el("div", { class: "page-head" },
-    el("h1", null, "Leaderboard", el("span", { class: "sub" }, "latest completed run per model × test")),
+    el("h1", null, "Compare", el("span", { class: "sub" }, "latest completed run per model × test")),
     el("span", { class: "grow" }),
     el("a", { class: "btn", href: "#/launch" }, "Launch a run →")));
 
@@ -403,6 +407,9 @@ async function viewDashboard() {
     const lab = labelParamString(lbFilter.sel);
     if (lab) p.set("labels", lab);
     if (lbFilter.q.trim()) p.set("q", lbFilter.q.trim());
+    if (lbFilter.models && lbFilter.models.size !== lb.models.length)
+      p.set("models", [...lbFilter.models].join(","));
+    if (lbFilter.orient === "v") p.set("orient", "v");
     const h = "#/" + (p.toString() ? "?" + p.toString() : "");
     if (location.hash !== h) history.replaceState(null, "", h);
   }
@@ -441,13 +448,50 @@ async function viewDashboard() {
     });
   }
 
+  // ---- orientation toggle + model picker
+  const oH = el("button", { type: "button", class: "chip facet-chip", title: "models as rows, tests as columns" }, "▤ horizontal");
+  const oV = el("button", { type: "button", class: "chip facet-chip", title: "tests as rows, models as columns — best for comparing a few models" }, "▥ vertical");
+  const paintOrient = () => {
+    oH.classList.toggle("on", lbFilter.orient === "h");
+    oV.classList.toggle("on", lbFilter.orient === "v");
+  };
+  oH.onclick = () => { lbFilter.orient = "h"; paintOrient(); applyFilter(); };
+  oV.onclick = () => { lbFilter.orient = "v"; paintOrient(); applyFilter(); };
+  paintOrient();
+
+  const modelBox = el("div", { class: "facet-row", style: "margin-top:6px" },
+    el("span", { class: "facet-key" }, "models:"));
+  function paintModelChips() {
+    modelBox.innerHTML = "";
+    modelBox.append(el("span", { class: "facet-key" }, "models:"));
+    const sel = lbFilter.models || new Set(lb.models.map(m => m.model));
+    lb.models.forEach(m => {
+      const on = sel.has(m.model);
+      const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
+        title: m.model }, m.model);
+      chip.onclick = () => {
+        const s = new Set(lbFilter.models || lb.models.map(x => x.model));
+        on ? s.delete(m.model) : s.add(m.model);
+        lbFilter.models = s.size === lb.models.length ? null : s;
+        paintModelChips(); applyFilter();
+      };
+      modelBox.append(chip);
+    });
+    modelBox.append(el("span", { class: "sel-links" },
+      el("a", { href: "#", onclick: e => { e.preventDefault(); lbFilter.models = null; paintModelChips(); applyFilter(); } }, "all"),
+      " · ",
+      el("a", { href: "#", onclick: e => { e.preventDefault(); lbFilter.models = new Set(); paintModelChips(); applyFilter(); } }, "none")));
+  }
+  paintModelChips();
+
   const filterCard = el("div", { class: "card filter-card" },
-    el("div", { class: "facet-row" }, searchInp, clearBtn, countEl),
-    chipsBox);
+    el("div", { class: "facet-row" }, searchInp, clearBtn, countEl,
+      el("span", { class: "grow" }), oH, oV),
+    chipsBox, modelBox);
   app.append(filterCard);
   clearBtn.onclick = () => {
-    lbFilter = { q: "", sel: {} };
-    searchInp.value = ""; paintChips(); applyFilter();
+    lbFilter = { q: "", sel: {}, models: null, orient: lbFilter.orient };
+    searchInp.value = ""; paintChips(); paintModelChips(); applyFilter();
   };
   let searchTimer = null;
   searchInp.addEventListener("input", () => {
@@ -500,10 +544,23 @@ async function viewDashboard() {
       if (testMatches(t, lbFilter.sel, lbFilter.q)) { visibleIds.add(tid); colTests.push({ id: tid, cat: c }); }
     }));
     const nVis = colTests.length;
-    countEl.textContent = `${nVis}/${tests.length} tests`;
-    clearBtn.style.display = (nVis !== tests.length || lbFilter.q.trim() || Object.keys(lbFilter.sel).length) ? "" : "none";
+    const visModels = lbFilter.models === null
+      ? lb.models : lb.models.filter(m => lbFilter.models.has(m.model));
+    countEl.textContent = `${nVis}/${tests.length} tests · ${visModels.length}/${lb.models.length} models`;
+    clearBtn.style.display = (nVis !== tests.length || lbFilter.q.trim() || Object.keys(lbFilter.sel).length || lbFilter.models !== null) ? "" : "none";
     syncURL();
+    tblBox.innerHTML = "";
+    if (!visModels.length) {
+      tblBox.append(el("div", { class: "card", style: "text-align:center;padding:30px" },
+        el("p", { class: "dim" }, "No models selected — toggle some in the model chips above.")));
+      return;
+    }
+    if (lbFilter.orient === "v") return renderVertical(colTests, visModels);
+    renderHorizontal(colTests, visModels);
+  }
 
+  // ================================================== horizontal: models as rows
+  function renderHorizontal(colTests, visModels) {
     const cols = [
       { key: "model", label: "model" },
       { key: "quant", label: "quant", cls: "hide-sm" },
@@ -555,7 +612,7 @@ async function viewDashboard() {
     const tbody = el("tbody");
     function renderRows() {
       tbody.innerHTML = "";
-      lb.models.slice().sort((a, b) => {
+      visModels.slice().sort((a, b) => {
         const av = sortVal(a, lbSort.key), bv = sortVal(b, lbSort.key);
         if (av == null && bv == null) return a.model.localeCompare(b.model);
         if (av == null) return 1;   // empty cells always sink to the bottom
@@ -582,15 +639,110 @@ async function viewDashboard() {
           el("td", { class: "num overall" },
             el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))));
         tr.style.cursor = "pointer";
-        tr.onclick = () => location.hash = "#/compare?models=" + encodeURIComponent(m.model);
+        tr.title = "click to spotlight this model in the vertical view";
+        tr.onclick = () => {
+          lbFilter.models = new Set([m.model]);
+          lbFilter.orient = "v";
+          paintOrient(); paintModelChips(); applyFilter();
+        };
         tbody.append(tr);
       });
     }
     tbl.append(tbody);
-    tblBox.innerHTML = "";
     tblBox.append(el("div", { class: "card table-scroll" }, tbl));
     paintArrows();
     renderRows();
+  }
+
+  // ================================================== vertical: tests as rows
+  function renderVertical(colTests, visModels) {
+    // columns: selected models, best overall first
+    const models = visModels.slice().sort((a, b) =>
+      (agg(b).overall ?? -1) - (agg(a).overall ?? -1) || a.model.localeCompare(b.model));
+    const tbl = el("table");
+    const arrows = {};
+    const mkTh = (key, content, cls) => {
+      const a = el("span", { class: "sort-arrow" });
+      arrows[key] = a;
+      const th = el("th", { class: (cls || "") + " sortable", title: "click to sort test rows" },
+        content, a);
+      th.onclick = () => {
+        if (lbSort.key === key) lbSort.dir *= -1;
+        else lbSort = { key, dir: key === "test" ? 1 : -1 };
+        paintArrows(); paintBody();
+      };
+      return th;
+    };
+    tbl.append(el("thead", null, el("tr", null,
+      mkTh("test", "test"),
+      models.map(m => mkTh(m.model, el("div", null,
+        el("span", null, m.model),
+        el("div", { class: "dim", style: "font-size:9px;font-weight:400" },
+          [m.meta?.quantization_level, m.meta?.parameter_size,
+           m.perf?.avg_tps != null ? m.perf.avg_tps + " t/s" : null].filter(Boolean).join(" · "))), "num")))));
+
+    const tbody = el("tbody");
+    tbl.append(tbody);
+    function paintArrows() {
+      for (const [k, s] of Object.entries(arrows))
+        s.textContent = lbSort.key === k ? (lbSort.dir < 0 ? " ▾" : " ▴") : "";
+    }
+    const tVal = tid => {
+      if (lbSort.key === "test") return tid.toLowerCase();
+      return lb.models.find(x => x.model === lbSort.key)?.tests[tid]?.score ?? null;
+    };
+    const tSort = (a, b) => {
+      const av = tVal(a), bv = tVal(b);
+      if (av == null && bv == null) return a.localeCompare(b);
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
+      return lbSort.dir * d || a.localeCompare(b);
+    };
+
+    function paintBody() {
+      tbody.innerHTML = "";
+      const groups = [];
+      colTests.forEach(ct => {
+        if (!groups.length || groups[groups.length - 1].cat !== ct.cat)
+          groups.push({ cat: ct.cat, ids: [] });
+        groups[groups.length - 1].ids.push(ct.id);
+      });
+      groups.forEach(g => {
+        tbody.append(el("tr", { class: "vcat-head" },
+          el("th", null, g.cat),
+          models.map(m => {
+            const v = agg(m).catAvg[g.cat];
+            return el("td", { class: "num" }, v == null
+              ? el("span", { class: "dim" }, "–")
+              : el("span", { class: "score-num dim " + scoreClass(v) }, fmtScore(v)));
+          })));
+        g.ids.slice().sort(tSort).forEach(tid => {
+          const t = testsById.get(tid);
+          tbody.append(el("tr", null,
+            el("td", { class: "mono", title: tid }, tid.replace(/^(en|pl|agentic)-/, ""),
+               el("span", { class: "dim", style: "font-size:10px" }, t ? ` · ${t.n_cases}c` : "")),
+            models.map(m => {
+              const cell = m.tests[tid];
+              const td = el("td", { class: "num lb-cell", title: "click for test details / rerun" });
+              if (cell) td.append(scoreCell(cell.score, cell.pending));
+              else td.append(el("span", { class: "dim" }, "–"));
+              td.onclick = e => { e.stopPropagation(); cellModal(m, t, cell, lb.models); };
+              return td;
+            })));
+        });
+      });
+      tbody.append(el("tr", { class: "vcat-head" },
+        el("th", null, "overall"),
+        models.map(m => {
+          const v = agg(m).overall;
+          return el("td", { class: "num" },
+            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)));
+        })));
+    }
+    tblBox.append(el("div", { class: "card table-scroll" }, tbl));
+    paintArrows();
+    paintBody();
   }
 
   paintChips();
@@ -606,7 +758,8 @@ async function viewDashboard() {
 
   app.append(el("p", { class: "dim", style: "margin-top:10px;font-size:12px" },
     "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means over the visible tests. " +
-    "Click a column header to sort, a row to compare, a chip to filter, a score cell for test details + one-model rerun. Filters live in the URL — shareable."));
+    "Click a header to sort, a model row to spotlight it vertically, a chip to filter, a score cell for test details + one-model rerun. " +
+    "Filters, models and layout live in the URL — shareable."));
 }
 
 // ---------------------------------------------------------- tests list
@@ -1604,69 +1757,6 @@ async function viewReview() {
   show(0);
 }
 
-// ---------------------------------------------------------- compare
-async function viewCompare() {
-  setActiveNav("compare");
-  app.innerHTML = "";
-  const params = new URLSearchParams(location.hash.split("?")[1] || "");
-  const preModels = new Set((params.get("models") || "").split(",").filter(Boolean));
-  const [lb, tdata] = await Promise.all([api.get("/api/leaderboard"), api.get("/api/tests")]);
-
-  app.append(el("div", { class: "page-head" }, el("h1", null, "Compare models")));
-  const selBox = el("div", { class: "card", style: "margin-bottom:14px;display:flex;gap:14px;flex-wrap:wrap" });
-  const cbs = {};
-  lb.models.forEach(m => {
-    const cb = el("input", { type: "checkbox" });
-    cb.checked = preModels.has(m.model);
-    cbs[m.model] = cb;
-    selBox.append(el("label", { class: "checkline" }, cb, el("span", { class: "mono" }, m.model),
-      el("span", { class: "chip" }, m.meta?.quantization_level || "?")));
-  });
-  app.append(selBox);
-
-  const tblBox = el("div");
-  app.append(tblBox);
-
-  function renderTable() {
-    tblBox.innerHTML = "";
-    const selected = lb.models.filter(m => cbs[m.model].checked);
-    if (!selected.length) { tblBox.append(el("p", { class: "dim" }, "select models above")); return; }
-    const testIds = [...new Set(selected.flatMap(m => Object.keys(m.tests)))].sort();
-    const tbl = el("table");
-    tbl.append(el("thead", null, el("tr", null,
-      el("th", null, "test"), el("th", null, "category"),
-      selected.map(m => el("th", { class: "num" }, m.model)))));
-    const tb = el("tbody");
-    testIds.forEach(tid => {
-      const cat = tdata.tests.find(t => t.id === tid)?.category || "?";
-      tb.append(el("tr", null,
-        el("td", { class: "mono" }, tid),
-        el("td", null, el("span", { class: "chip cat" }, cat)),
-        selected.map(m => {
-          const cell = m.tests[tid];
-          return el("td", { class: "num" }, cell ? scoreCell(cell.score, cell.pending) : el("span", { class: "dim" }, "–"));
-        })));
-    });
-    // category aggregates
-    const cats = [...new Set(testIds.map(t => tdata.tests.find(x => x.id === t)?.category || "?"))].sort();
-    tb.append(el("tr", null, el("td", { colspan: 2 + selected.length }, el("h2", { style: "margin:10px 0 0" }, "category means"))));
-    cats.forEach(cat => {
-      tb.append(el("tr", null,
-        el("td", { class: "dim" }, cat), el("td"),
-        selected.map(m => {
-          const vals = testIds.filter(t => (tdata.tests.find(x => x.id === t)?.category || "?") === cat)
-            .map(t => m.tests[t]?.score).filter(v => v != null);
-          const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-          return el("td", { class: "num" }, el("span", { class: "score-num " + scoreClass(avg) }, fmtScore(avg)));
-        })));
-    });
-    tbl.append(tb);
-    tblBox.append(el("div", { class: "card table-scroll" }, tbl));
-  }
-  Object.values(cbs).forEach(cb => cb.addEventListener("change", renderTable));
-  renderTable();
-}
-
 // ---------------------------------------------------------------- router
 const routes = [
   [/^#?\/?(\?.*)?$/, viewDashboard],
@@ -1678,7 +1768,11 @@ const routes = [
   [/^#\/runs\/?$/, viewRuns],
   [/^#\/run\/([a-f0-9]+)$/, m => viewRunDetail(m[1])],
   [/^#\/review\/?$/, viewReview],
-  [/^#\/compare/, viewCompare],
+  [/^#\/compare/, () => {   // legacy link -> merged Compare page (vertical)
+    const p = new URLSearchParams(location.hash.split("?")[1] || "");
+    const ms = p.get("models");
+    location.hash = "#/?orient=v" + (ms ? "&models=" + encodeURIComponent(ms) : "");
+  }],
 ];
 
 async function route() {
