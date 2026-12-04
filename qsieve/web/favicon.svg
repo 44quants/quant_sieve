@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="gf" cx="38%" cy="32%" r="80%">
+      <stop offset="0%" stop-color="#fde68a"/>
+      <stop offset="55%" stop-color="#facc15"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </radialGradient>
+  </defs>
+  <!-- same silhouette as logo.svg, bolded for 16px -->
+  <g transform="translate(161.00003,32.534024)">
+    <path d="m -101.01576,-0.53402341 c 0,9.41321191 -5.9655,19.70445041 -13.99214,24.39280241 -8.08877,4.724648 -19.89549,4.724648 -27.98426,0 -8.02664,-4.688352 -13.99214,-14.9795905 -13.99214,-24.39280241 0,-9.41321169 5.9655,-19.70445059 13.99214,-24.39280259 8.08877,-4.724648 19.89549,-4.724648 27.98426,0 8.02664,4.688352 13.99214,14.9795909 13.99214,24.39280259 z"
+      fill="#101a26" stroke="#5eead4" stroke-width="6.5" stroke-linejoin="round"/>
+    <path d="m -142.0585,17.289864 c 0.79315,-0.62682 13.48163,-6.407045 20.62909,2.416178 12.8336,15.842568 20.62907,2.416178 20.62907,2.416178"
+      fill="none" stroke="#5eead4" stroke-width="7.5" stroke-linecap="round"/>
+  </g>
+  <!-- the gold particle -->
+  <circle cx="32" cy="32" r="9" fill="#facc15" opacity="0.22"/>
+  <circle cx="32" cy="32" r="6.2" fill="url(#gf)"/>
+</svg>

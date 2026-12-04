@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   viewBox="0 0 64 64"
+   version="1.1"
+   id="svg16"
+   sodipodi:docname="logo_qs.svg"
+   inkscape:version="1.4.4 (dcaf3e7d9e, 2026-05-05)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview16"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:zoom="2.8284271"
+     inkscape:cx="11.136932"
+     inkscape:cy="5.6568542"
+     inkscape:window-width="1920"
+     inkscape:window-height="1080"
+     inkscape:window-x="0"
+     inkscape:window-y="0"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg16" />
+  <defs
+     id="defs3">
+    <path
+       id="q1"
+       d="M6.2,0 L3.1,5.37 L-3.1,5.37 L-6.2,0 L-3.1,-5.37 L3.1,-5.37 Z" />
+    <radialGradient
+       id="goldq1"
+       cx="38%"
+       cy="32%"
+       r="80%">
+      <stop
+         offset="0%"
+         stop-color="#fde68a"
+         id="stop1" />
+      <stop
+         offset="55%"
+         stop-color="#facc15"
+         id="stop2" />
+      <stop
+         offset="100%"
+         stop-color="#d97706"
+         id="stop3" />
+    </radialGradient>
+    <radialGradient
+       id="g"
+       cx="30.44"
+       cy="29.66"
+       r="10.4"
+       fx="30.44"
+       fy="29.66"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="translate(-229.25322,-2.0529004)">
+      <stop
+         offset="0%"
+         stop-color="#fde68a"
+         id="stop1-2" />
+      <stop
+         offset="55%"
+         stop-color="#facc15"
+         id="stop2-2" />
+      <stop
+         offset="100%"
+         stop-color="#d97706"
+         id="stop3-6" />
+    </radialGradient>
+    <radialGradient
+       id="goldq1-1"
+       cx="29.184"
+       cy="28.776"
+       r="5.4400002"
+       fx="29.184"
+       fy="28.776"
+       gradientUnits="userSpaceOnUse"
+       gradientTransform="matrix(0.61764704,0,0,0.61764704,-147.52944,-19.063434)">
+      <stop
+         offset="0%"
+         stop-color="#fde68a"
+         id="stop1-0" />
+      <stop
+         offset="55%"
+         stop-color="#facc15"
+         id="stop2-6" />
+      <stop
+         offset="100%"
+         stop-color="#d97706"
+         id="stop3-1" />
+    </radialGradient>
+  </defs>
+  <!-- Q ring of sieve cells — rotated so the 5 o'clock gap hosts the tail -->
+  <!-- stuck particles -->
+  <!-- the gold one, held in the sieve -->
+  <!-- Q tail: bold stroke through the gap, tipping into gold -->
+  <g
+     id="g16"
+     transform="translate(161.00003,32.534024)">
+    <path
+       d="m -101.01576,-0.53402341 c 0,9.41321191 -5.9655,19.70445041 -13.99214,24.39280241 -8.08877,4.724648 -19.89549,4.724648 -27.98426,0 -8.02664,-4.688352 -13.99214,-14.9795905 -13.99214,-24.39280241 0,-9.41321169 5.9655,-19.70445059 13.99214,-24.39280259 8.08877,-4.724648 19.89549,-4.724648 27.98426,0 8.02664,4.688352 13.99214,14.9795909 13.99214,24.39280259 z"
+       fill="#101a26"
+       stroke="#5eead4"
+       stroke-width="4.03147"
+       stroke-linejoin="round"
+       id="path3"
+       sodipodi:nodetypes="sssssss" />
+    <use
+       href="#q1"
+       transform="translate(-129.00003,-0.5340235)"
+       id="use7-3"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <path
+       style="fill:none;stroke:#5eead4;stroke-width:4;stroke-opacity:1"
+       d="m -142.0585,17.289864 c 0.79315,-0.62682 13.48163,-6.407045 20.62909,2.416178 12.8336,15.842568 20.62907,2.416178 20.62907,2.416178"
+       id="path16"
+       sodipodi:nodetypes="csc" />
+    <use
+       href="#q1"
+       transform="translate(-113.30003,5.5)"
+       id="use3-9"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <use
+       href="#q1"
+       transform="translate(-144.70003,5.5)"
+       id="use6-0"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <use
+       href="#q1"
+       transform="translate(-144.70003,-7.5)"
+       id="use7-9"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <use
+       href="#q1"
+       transform="translate(-135.50003,-16.7)"
+       id="use8-1"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <use
+       href="#q1"
+       transform="translate(-122.50003,-16.7)"
+       id="use9-7"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <use
+       href="#q1"
+       transform="translate(-113.30003,-7.5)"
+       id="use10-7"
+       style="fill:none;stroke:#5eead4;stroke-width:1.9" />
+    <g
+       fill="#5a6478"
+       id="g12-1"
+       transform="translate(-159.00003,-31)">
+      <circle
+         cx="14.3"
+         cy="36.5"
+         r="2.0999999"
+         id="circle10-1" />
+      <circle
+         cx="23.5"
+         cy="14.3"
+         r="2.0999999"
+         id="circle11-5" />
+      <circle
+         cx="45.700001"
+         cy="23.5"
+         r="2.0999999"
+         id="circle12-9" />
+    </g>
+    <circle
+       cx="-129.00003"
+       cy="-0.53402352"
+       r="2.0999999"
+       fill="url(#goldq1)"
+       id="circle14-7"
+       style="fill:url(#goldq1-1);stroke-width:0.617647" />
+  </g>
+</svg>
