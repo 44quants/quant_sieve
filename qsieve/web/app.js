@@ -650,12 +650,18 @@ async function viewTestDetail(id) {
   app.append(el("div", { class: "page-head" },
     el("h1", null, s.name, el("span", { class: "sub" }, s.id)),
     el("span", { class: "grow" }),
-    s.user_test ? el("a", { class: "btn", href: "#/test/" + s.id + "/edit" }, "edit") : null,
-    s.user_test ? el("button", { class: "danger", type: "button", onclick: async () => {
-      if (!confirm(`Delete test '${s.id}'? The YAML file will be removed.`)) return;
-      try { await api.del("/api/tests/" + encodeURIComponent(s.id)); toast("test deleted"); location.hash = "#/tests"; }
-      catch (e) { toast(e.message, "err"); }
-    } }, "delete") : null,
+    s.user_test
+      ? el("a", { class: "btn", href: "#/test/" + s.id + "/edit" }, "edit")
+      : el("button", { class: "btn", disabled: true,
+                       title: "builtin test — can't be edited via UI; copy its YAML into '+ New test' (new id) to fork it" }, "edit"),
+    s.user_test
+      ? el("button", { class: "danger", type: "button", onclick: async () => {
+          if (!confirm(`Delete test '${s.id}'? The YAML file will be removed.`)) return;
+          try { await api.del("/api/tests/" + encodeURIComponent(s.id)); toast("test deleted"); location.hash = "#/tests"; }
+          catch (e) { toast(e.message, "err"); }
+        } }, "delete")
+      : el("button", { class: "danger", disabled: true, style: "opacity:.45",
+                       title: "builtin test — shipped with the package, can't be deleted via UI" }, "delete"),
     el("a", { class: "btn", href: "#/launch?tests=" + s.id }, "Run this test →")));
 
   app.append(el("div", { class: "card" },
