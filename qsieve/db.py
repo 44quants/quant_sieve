@@ -266,6 +266,7 @@ class DB:
                    AVG(c.ttft_ms) AS avg_ttft,
                    AVG(c.duration_ms) AS avg_duration,
                    SUM(CASE WHEN c.status = 'timeout' THEN 1 ELSE 0 END) AS n_timeout,
+                   SUM(CASE WHEN c.score_human IS NOT NULL THEN 1 ELSE 0 END) AS n_human,
                    SUM(CASE WHEN COALESCE(c.score_human, c.score_auto) IS NULL
                             OR c.status = 'needs_review' THEN 1 ELSE 0 END) AS pending
             FROM case_results c

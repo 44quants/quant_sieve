@@ -299,6 +299,8 @@ def results(run: str = typer.Option(..., "--run", "-r"), verbose: bool = typer.O
     for c in db.get_cases(run):
         score = c["score_human"] if c["score_human"] is not None else c["score_auto"]
         sc = f"{score:.0f}" if score is not None else "–"
+        if c["score_human"] is not None:
+            sc += "*"   # human/judge override
         console.print(
             f"  [{_status_color(c['status'])}]{c['status']:<12}[/] "
             f"{c['test_id']}/{c['case_id']}  score=[bold]{sc}[/]"

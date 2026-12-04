@@ -768,6 +768,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             m["tests"][r["test_id"]] = {
                 "score": round(r["score"], 2) if r["score"] is not None else None,
                 "pending": r["pending"],
+                "n_human": r["n_human"],
                 "n": r["n"],
                 "category": categories.get(r["test_id"], "?"),
                 "run_id": r["run_id"],

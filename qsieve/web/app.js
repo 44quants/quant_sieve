@@ -43,10 +43,16 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const scoreClass = s => s == null ? "" : s >= 70 ? "s-good" : s >= 40 ? "s-mid" : "s-bad";
 const fmtScore = s => s == null ? "–" : (Math.round(s * 10) / 10).toString();
 
-function scoreCell(score, pending) {
+// '*' = score was overridden by human review or the LLM judge.
+// `note` carries provenance ('[judge <model>] …' or a human's note).
+const ovMark = tip => el("sup", { class: "ov-mark",
+  "data-tip": tip ? `override — ${tip}` : "score overridden by human review / judge" }, "*");
+
+function scoreCell(score, pending, nHuman) {
   return el("span", { class: "scorebar" },
     el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
     el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
+    nHuman ? ovMark(`${nHuman} case(s) overridden by human review / judge`) : null,
     pending ? el("span", { class: "chip", "data-tip": `${pending} case(s) awaiting human review` }, `${pending}⧖`) : null);
 }
 
@@ -251,6 +257,7 @@ async function cellModal(m, t, cell, lbModels) {
           : el("span", { class: "status dim" }, "not run"),
         el("span", { class: "tail" },
           score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
+          r?.score_human != null ? ovMark(r.human_note) : null,
           r?.tps ? el("span", { class: "dim mono tps" }, `${r.tps} t/s`) : null,
           el("span", { class: "dim" }, "▾"))));
       const gd = r ? JSON.parse(r.grader_detail_json || "{}") : {};
@@ -583,8 +590,10 @@ async function viewDashboard() {
   const visibleIds = new Set();
   const agg = m => {
     const byCat = {};
+    let anyHuman = false;
     for (const [tid, cell] of Object.entries(m.tests)) {
       if (!visibleIds.has(tid)) continue;
+      if (cell.n_human) anyHuman = true;
       (byCat[cell.category] = byCat[cell.category] || []).push(cell.score);
     }
     const catAvg = {};
@@ -594,7 +603,7 @@ async function viewDashboard() {
     }
     const allCat = Object.values(catAvg).filter(v => v != null);
     const overall = allCat.length ? allCat.reduce((a, b) => a + b, 0) / allCat.length : null;
-    return { catAvg, overall };
+    return { catAvg, overall, anyHuman };
   };
 
   // sortable columns: key → value extractor for a model row
@@ -703,7 +712,7 @@ async function viewDashboard() {
         const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
         return lbSort.dir * d || a.model.localeCompare(b.model);
       }).forEach(m => {
-        const { overall } = agg(m);
+        const { overall, anyHuman } = agg(m);
         const tr = el("tr", null,
           el("td", null, el("span", { class: "model-name" }, m.model),
             m.perf?.timeouts ? el("span", { class: "chip", "data-tip": `${m.perf.timeouts} timed-out case(s)` }, ` ${m.perf.timeouts}⏱`) : null),
@@ -712,11 +721,12 @@ async function viewDashboard() {
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_ttft_s ?? "–"),
           el("td", { class: "num overall", "data-tip": "mean of category means over visible tests" },
-            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))),
+            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall)),
+            anyHuman ? ovMark("some case scores overridden by human review / judge") : null),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
             const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
-            if (cell) td.append(scoreCell(cell.score, cell.pending));
+            if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human));
             else td.append(el("span", { class: "dim" }, "–"));
             td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
             return td;
@@ -812,7 +822,7 @@ async function viewDashboard() {
             models.map(m => {
               const cell = m.tests[tid];
               const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
-              if (cell) td.append(scoreCell(cell.score, cell.pending));
+              if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human));
               else td.append(el("span", { class: "dim" }, "–"));
               td.onclick = e => { e.stopPropagation(); cellModal(m, t, cell, lb.models); };
               return td;
@@ -824,7 +834,8 @@ async function viewDashboard() {
         models.map(m => {
           const v = agg(m).overall;
           return el("td", { class: "num" },
-            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)));
+            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)),
+            agg(m).anyHuman ? ovMark("some case scores overridden by human review / judge") : null);
         })));
     }
     tblBox.append(el("div", { class: "card table-scroll" }, tbl));
@@ -1937,6 +1948,7 @@ async function viewRunDetail(id) {
       el("span", { class: "status " + c.status }, c.status),
       el("span", { class: "tail" },
         score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
+        c.score_human != null ? ovMark(c.human_note) : null,
         c.tps ? el("span", { class: "dim mono tps" }, `${c.tps} t/s`) : null,
         el("span", { class: "dim" }, "▾")));
 
