@@ -1129,21 +1129,36 @@ async function viewLaunch() {
       cb.checked = preModels.includes(m.name) || was[m.name] || false;
       modelCbs[m.name] = cb;
       const del = el("span", { class: "model-del", title: "delete model" }, "✕");
-      del.onclick = async e => {
+      const warn = el("div", { class: "model-warn", style: "display:none" });
+      const wrap = el("div", null,
+        el("label", { class: "model-row" }, cb,
+          el("span", { class: "mname" }, m.name),
+          el("span", { class: "mmeta" },
+            el("span", { class: "chip" }, m.quant || "?"),
+            el("span", { class: "chip" }, m.parameter_size || "?"),
+            el("span", { class: "chip" }, m.size_gb + "GB"),
+            del)),
+        warn);
+      del.onclick = e => {
         e.preventDefault(); e.stopPropagation();
-        if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "sure?"; del.classList.add("armed"); return; }
-        try {
-          await api.del("/api/models/" + encodeURIComponent(m.name));
-          api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
-        } catch (err) { toast(err.message, "err"); del.dataset.armed = ""; del.textContent = "✕"; del.classList.remove("armed"); }
+        warn.style.display = "";
+        warn.innerHTML = "";
+        const yes = el("button", { class: "danger", style: "padding:4px 10px;font-size:11px" },
+          "delete " + m.name);
+        const no = el("button", { type: "button", style: "padding:4px 10px;font-size:11px" }, "cancel");
+        no.onclick = ev => { ev.preventDefault(); warn.style.display = "none"; };
+        yes.onclick = async () => {
+          yes.disabled = true;
+          try {
+            await api.del("/api/models/" + encodeURIComponent(m.name));
+            api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
+          } catch (err) { toast(err.message, "err"); yes.disabled = false; }
+        };
+        warn.append(
+          el("span", null, "⚠ system-level delete — removes the model from the ollama daemon; all tools lose it (qsieve, opencode, other apps)"),
+          el("span", { class: "btn-row", style: "margin-top:5px" }, yes, no));
       };
-      mGroup.append(el("label", { class: "model-row" }, cb,
-        el("span", { class: "mname" }, m.name),
-        el("span", { class: "mmeta" },
-          el("span", { class: "chip" }, m.quant || "?"),
-          el("span", { class: "chip" }, m.parameter_size || "?"),
-          el("span", { class: "chip" }, m.size_gb + "GB"),
-          del)));
+      mGroup.append(wrap);
     });
   }
   paintModels(models);
