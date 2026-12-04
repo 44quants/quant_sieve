@@ -257,6 +257,7 @@ h2 .sel-links a { font-family: var(--mono); }
 
 /* live run progress — the currently streaming case on the Runs table */
 .live-cur { color: var(--accent); font-family: var(--mono); font-size: 10.5px; animation: livePulse 1.6s ease-in-out infinite; }
+.spin { color: var(--cyan); font-size: 13px; line-height: 1; }
 @keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 
 /* ---------- test cards grid ---------- */

@@ -1853,6 +1853,22 @@ async function viewRunDetail(id) {
   const progress = el("div", { class: "progress-fill", style: `width:${r.n_cases ? r.n_done / r.n_cases * 100 : 0}%` });
   const statusEl = el("span", { class: "status " + r.status }, r.status);
   const abortBtn = el("button", { class: "danger" }, "abort");
+
+  // agent-style braille spinner — spins while the run is active, kicked by
+  // each streamed token so it mirrors real generation activity
+  const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+  let spinI = 0, spinTimer = null;
+  const spinEl = el("span", { class: "spin mono" }, "⠋");
+  const liveEl = el("span", { class: "live-cur" });
+  const progLabel = el("span", null, `${r.n_done}/${r.n_cases} cases`);
+  function spinTick() { spinEl.textContent = SPIN[spinI++ % SPIN.length]; }
+  function setSpin(on) {
+    if (on && !spinTimer) spinTimer = setInterval(spinTick, 120);
+    if (!on && spinTimer) { clearInterval(spinTimer); spinTimer = null; }
+    spinEl.style.visibility = on ? "visible" : "hidden";
+  }
+  setSpin(r.status === "running" || r.status === "queued");
+  if (r.status === "queued") liveEl.textContent = "queued — waiting for the GPU lock";
   abortBtn.onclick = () => api.post(`/api/runs/${id}/abort`).catch(e => toast(e.message, "err"));
 
   app.append(el("div", { class: "page-head" },
@@ -1869,7 +1885,8 @@ async function viewRunDetail(id) {
       el("span", { class: "chip" }, "ollama " + (meta.ollama_version || "?")),
       el("span", { class: "chip" }, r.hardware || "")),
     el("div", { class: "progress-wrap" }, progress),
-    el("div", { class: "dim mono", id: "progress-label" }, `${r.n_done}/${r.n_cases} cases`)));
+    el("div", { class: "dim mono", style: "display:flex;gap:8px;align-items:baseline" },
+      spinEl, progLabel, liveEl)));
 
   const caseCards = {};
   const listBox = el("div");
@@ -1937,7 +1954,11 @@ async function viewRunDetail(id) {
       statusEl.className = "status " + d.run.status;
       statusEl.textContent = d.run.status;
       progress.style.width = (d.run.n_cases ? d.run.n_done / d.run.n_cases * 100 : 0) + "%";
-      $("#progress-label").textContent = `${d.run.n_done}/${d.run.n_cases} cases`;
+      progLabel.textContent = `${d.run.n_done}/${d.run.n_cases} cases`;
+      const active = d.run.status === "running" || d.run.status === "queued";
+      setSpin(active);
+      if (!active) liveEl.textContent = "";
+      else if (d.run.status === "queued") liveEl.textContent = "queued — waiting for the GPU lock";
       refreshReviewBadge();
     }).catch(() => {});
   }
@@ -1945,16 +1966,21 @@ async function viewRunDetail(id) {
   // SSE live updates
   const listener = ev => {
     if (ev.run_id !== id) return;
-    if (ev.type === "case_start") refreshRun();
+    if (ev.type === "case_start") {
+      liveEl.textContent = `▶ ${ev.test_id}/${ev.case_id}`;
+      refreshRun();
+    }
     else if (ev.type === "delta") {
+      spinTick();   // frame per token chunk — the widget breathes with generation
+      liveEl.textContent = `▶ ${ev.test_id}/${ev.case_id}`;
       const card = caseCards[ev.test_id + "/" + ev.case_id];
       if (card) { card._resp.textContent += ev.delta; card._resp.scrollTop = card._resp.scrollHeight; }
     }
     else if (ev.type === "case_done") refreshRun();
-    else if (ev.type === "run_done") { refreshRun(); busListeners.delete(listener); }
+    else if (ev.type === "run_done") { setSpin(false); liveEl.textContent = ""; refreshRun(); busListeners.delete(listener); }
   };
   busListeners.add(listener);
-  routeCleanup = () => busListeners.delete(listener);
+  routeCleanup = () => { setSpin(false); busListeners.delete(listener); };
 }
 
 // ---------------------------------------------------------- review queue
