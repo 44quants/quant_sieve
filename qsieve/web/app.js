@@ -1886,7 +1886,10 @@ async function viewRunDetail(id) {
   const progLabel = el("span", { class: "tps" }, `${r.n_done}/${r.n_cases} cases`);
   const liveScore = el("span", { class: "mono tps", style: "margin-left:auto" });
   function paintLiveScore(cs) {
-    const scored = cs.filter(c => (c.score_human ?? c.score_auto) != null);
+    // 'scored' = final verdicts only — needs_review cases carry a provisional
+    // score_auto but no verdict yet, so they must not count
+    const scored = cs.filter(c => c.status === "scored" &&
+                                (c.score_human ?? c.score_auto) != null);
     if (!scored.length) { liveScore.textContent = ""; return; }
     const avg = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0) / scored.length;
     const done = cs.filter(c => c.status !== "pending" && c.status !== "running").length;
