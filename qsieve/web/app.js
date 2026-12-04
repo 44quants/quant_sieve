@@ -1403,7 +1403,7 @@ async function viewLaunch() {
         meta?.downloads ? el("span", { class: "dim" }, ` · ⬇ ${meta.downloads}`) : null));
       if (!r.tags.length) { tagsBox.append(el("div", { class: "dim" }, "no tags")); return; }
       const chipWrap = el("div", { class: "tag-results" });
-      const fInp = el("input", { placeholder: "filter tags — e.g. q4_K_M", style: "width:170px" });
+      const fInp = el("input", { placeholder: "filter tags — e.g. q4_K_M" });
       const note = el("div", { class: "dim", style: "font-size:11px;margin:4px 0" });
       const dlBar = el("div", { style: "margin:6px 0" });
       const legend = r.tags.some(t => t.tag.includes("-it"))
