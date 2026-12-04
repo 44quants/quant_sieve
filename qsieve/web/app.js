@@ -765,10 +765,14 @@ async function viewDashboard() {
   busListeners.add(onDone);
   routeCleanup = () => busListeners.delete(onDone);
 
-  app.append(el("p", { class: "dim", style: "margin-top:10px;font-size:12px" },
-    "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means over the visible tests. " +
-    "Click a header to sort, a model row to spotlight it vertically, a chip to filter, a score cell for test details + one-model rerun. " +
-    "Filters, models and layout live in the URL — shareable."));
+  const hint = (k, t) => el("span", { class: "hint" }, el("b", null, k), t);
+  app.append(el("div", { class: "hints" },
+    hint("0–100", "score range"),
+    hint("⧖", "awaiting human review"),
+    hint("x̄", "overall = mean of category means · visible tests"),
+    hint("header", "→ sort"), hint("row", "→ spotlight"), hint("chip", "→ filter"),
+    hint("cell", "→ details + rerun"),
+    hint("URL", "filters, models & layout live here — shareable")));
 }
 
 // ---------------------------------------------------------- tests list
