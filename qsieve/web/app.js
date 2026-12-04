@@ -1853,6 +1853,8 @@ async function viewRunDetail(id) {
   const progress = el("div", { class: "progress-fill", style: `width:${r.n_cases ? r.n_done / r.n_cases * 100 : 0}%` });
   const statusEl = el("span", { class: "status " + r.status }, r.status);
   const abortBtn = el("button", { class: "danger" }, "abort");
+  const syncAbort = s => abortBtn.style.display = (s === "running" || s === "queued") ? "" : "none";
+  syncAbort(r.status);
 
   // agent-style braille spinner — spins while the run is active, kicked by
   // each streamed token so it mirrors real generation activity
@@ -1977,6 +1979,7 @@ async function viewRunDetail(id) {
       cases = d.cases;
       statusEl.className = "status " + d.run.status;
       statusEl.textContent = d.run.status;
+      syncAbort(d.run.status);
       progress.style.width = (d.run.n_cases ? d.run.n_done / d.run.n_cases * 100 : 0) + "%";
       progLabel.textContent = `${d.run.n_done}/${d.run.n_cases} cases`;
       paintLiveScore(d.cases);
