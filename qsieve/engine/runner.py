@@ -117,12 +117,18 @@ class Runner:
 
     def _run_thread(self, run_id: str, specs: list[TestSpec], job: RunJob,
                     lock: RunLock | None = None) -> None:
+        abort_flag = self._abort[run_id]
         try:
             with self._sema:
-                if lock:
-                    lock.acquire_blocking({"run_id": run_id, "model": job.model,
-                                           "test_ids": job.test_ids, "via": "server"})
-                self.execute(run_id, specs, job, abort_flag=self._abort[run_id], lock=lock)
+                if lock and not lock.acquire_blocking(
+                        {"run_id": run_id, "model": job.model,
+                         "test_ids": job.test_ids, "via": "server"},
+                        abort=abort_flag):
+                    self.db.set_run_status(run_id, "aborted", finished=True)
+                    self.bus.publish({"type": "run_done", "run_id": run_id,
+                                      "status": "aborted"})
+                    return
+                self.execute(run_id, specs, job, abort_flag=abort_flag, lock=lock)
         finally:
             self._abort.pop(run_id, None)
             self._threads.pop(run_id, None)

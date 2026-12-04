@@ -47,13 +47,18 @@ class RunLock:
         os.write(fd, json.dumps(info).encode())
         self._fd = fd
 
-    def acquire_blocking(self, info: dict, poll_s: float = 2.0) -> None:
+    def acquire_blocking(self, info: dict, poll_s: float = 2.0,
+                         abort=None) -> bool:
         """Wait until the lock is free, then take it. Used by queued run
-        threads — they park here until the active run releases the GPU."""
+        threads — they park here until the active run releases the GPU.
+        Returns False if `abort` (a threading.Event) fires while waiting —
+        the run then exits without ever holding the GPU."""
         while True:
+            if abort is not None and abort.is_set():
+                return False
             try:
                 self.acquire(info)
-                return
+                return True
             except RunLockError:
                 time.sleep(poll_s)
 
