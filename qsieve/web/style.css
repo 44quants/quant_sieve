@@ -163,6 +163,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 }
 .scorebar .fill { height: 100%; background: var(--grad); }
 .score-num { font-family: var(--mono); font-size: 12px; }
+.tps { font-size: 12px; }
 .s-good { color: var(--green); } .s-mid { color: var(--yellow); } .s-bad { color: var(--red); }
 
 /* ---------- chips / tags ---------- */

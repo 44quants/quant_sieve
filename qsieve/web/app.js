@@ -251,7 +251,7 @@ async function cellModal(m, t, cell, lbModels) {
           : el("span", { class: "status dim" }, "not run"),
         el("span", { class: "tail" },
           score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
-          r?.tps ? el("span", { class: "dim mono" }, `${r.tps} t/s`) : null,
+          r?.tps ? el("span", { class: "dim mono tps" }, `${r.tps} t/s`) : null,
           el("span", { class: "dim" }, "▾"))));
       const gd = r ? JSON.parse(r.grader_detail_json || "{}") : {};
       const prompt = r?.prompt_rendered || sc?.prompt || "";
@@ -1895,7 +1895,7 @@ async function viewRunDetail(id) {
       el("span", { class: "status " + c.status }, c.status),
       el("span", { class: "tail" },
         score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
-        c.tps ? el("span", { class: "dim mono" }, `${c.tps} t/s`) : null,
+        c.tps ? el("span", { class: "dim mono tps" }, `${c.tps} t/s`) : null,
         el("span", { class: "dim" }, "▾")));
 
     const body = card._body;
