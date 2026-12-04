@@ -31,6 +31,11 @@ const api = {
     if (!r.ok) throw await _apiErr(r);
     return r.json();
   },
+  async put(p, body) {
+    const r = await fetch(p, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    if (!r.ok) throw await _apiErr(r);
+    return r.json();
+  },
   async del(p) { const r = await fetch(p, { method: "DELETE" }); if (!r.ok) throw await _apiErr(r); return r.json(); },
 };
 
@@ -645,6 +650,7 @@ async function viewTestDetail(id) {
   app.append(el("div", { class: "page-head" },
     el("h1", null, s.name, el("span", { class: "sub" }, s.id)),
     el("span", { class: "grow" }),
+    s.user_test ? el("a", { class: "btn", href: "#/test/" + s.id + "/edit" }, "edit") : null,
     s.user_test ? el("button", { class: "danger", type: "button", onclick: async () => {
       if (!confirm(`Delete test '${s.id}'? The YAML file will be removed.`)) return;
       try { await api.del("/api/tests/" + encodeURIComponent(s.id)); toast("test deleted"); location.hash = "#/tests"; }
@@ -699,11 +705,12 @@ const KNOWN_TOP = new Set(["id", "name", "description", "category", "tags", "lab
 const KNOWN_CASE = new Set(["id", "prompt", "prompt_file", "system", "params", "grader", "weight"]);
 const KNOWN_DEFAULTS = new Set(["temperature", "seed", "num_ctx", "timeout_s"]);
 
-function viewTestNew() {
+function viewTestNew(editId) {
   setActiveNav("tests");
   app.innerHTML = "";
   app.append(el("div", { class: "page-head" },
-    el("h1", null, "New test", el("span", { class: "sub" }, "saved to user tests directory")),
+    el("h1", null, editId ? "Edit test" : "New test",
+       el("span", { class: "sub" }, editId || "saved to user tests directory")),
     el("span", { class: "grow" }),
     el("button", { class: "danger", type: "button", onclick: discard }, "discard")));
 
@@ -817,7 +824,8 @@ function viewTestNew() {
   yamlTA.addEventListener("input", () => dirty = true);
 
   function discard() {
-    if (confirm("Discard this test? Nothing will be saved.")) location.hash = "#/tests";
+    if (confirm(editId ? "Discard changes? Nothing will be saved." : "Discard this test? Nothing will be saved."))
+      location.hash = editId ? "#/test/" + editId : "#/tests";
   }
 
   // labels: "key: v1, v2; key2: v" + the origin select → {key: v | [vs]}
@@ -1056,7 +1064,9 @@ function viewTestNew() {
   async function saveYAML() {
     if (!(await validateYAML())) return;
     try {
-      const r = await api.post("/api/tests", { yaml: yamlTA.value });
+      const r = editId
+        ? await api.put("/api/tests/" + encodeURIComponent(editId), { yaml: yamlTA.value })
+        : await api.post("/api/tests", { yaml: yamlTA.value });
       toast("test saved → " + r.path);
       const m = /^id:\s*["']?([a-z0-9\-_.]+)/m.exec(yamlTA.value);
       location.hash = "#/test/" + (m ? m[1] : collectMeta().id);
@@ -1066,7 +1076,14 @@ function viewTestNew() {
     }
   }
 
-  addCaseEditor({ grader: { kind: "exact" } });
+  if (editId) {
+    api.get("/api/tests/" + encodeURIComponent(editId)).then(r => {
+      yamlTA.value = r.yaml;
+      loadIntoForm();
+    }).catch(e => toast(e.message, "err"));
+  } else {
+    addCaseEditor({ grader: { kind: "exact" } });
+  }
 }
 
 // ---------------------------------------------------------- launch
@@ -1648,7 +1665,8 @@ async function viewCompare() {
 const routes = [
   [/^#?\/?(\?.*)?$/, viewDashboard],
   [/^#\/tests\/?$/, viewTests],
-  [/^#\/tests\/new$/, viewTestNew],
+  [/^#\/tests\/new$/, () => viewTestNew()],
+  [/^#\/test\/([^/]+)\/edit$/, m => viewTestNew(decodeURIComponent(m[1]))],
   [/^#\/test\/([^/]+)$/, m => viewTestDetail(decodeURIComponent(m[1]))],
   [/^#\/launch/, viewLaunch],
   [/^#\/runs\/?$/, viewRuns],

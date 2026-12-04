@@ -280,6 +280,35 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.reload_tests()
         return {"ok": not errors, "errors": errors, "path": str(dest)}
 
+    @app.put("/api/tests/{test_id}")
+    def update_test(test_id: str, body: CreateTestBody):
+        """Overwrite a user test in place. Builtins are protected — fork them
+        by saving a copy with a new id via POST /api/tests."""
+        state.reload_tests()
+        t = state.tests.get(test_id)
+        if not t:
+            raise HTTPException(404, f"test '{test_id}' not found")
+        if cfg.user_tests_dir not in t.path.parents and t.path.parent != cfg.user_tests_dir:
+            raise HTTPException(403, "only user tests can be edited via UI")
+        try:
+            doc = yaml.safe_load(body.yaml)
+        except yaml.YAMLError as e:
+            raise HTTPException(400, f"YAML parse error: {e}")
+        if not isinstance(doc, dict) or not doc.get("id"):
+            raise HTTPException(400, "test YAML must define an 'id'")
+        new_id = str(doc["id"])
+        if not re.match(r"^[a-z0-9][a-z0-9\-_.]{0,63}$", new_id):
+            raise HTTPException(400, f"invalid test id '{new_id}'")
+        dest = cfg.user_tests_dir / f"{new_id}.yaml"
+        if new_id != test_id and dest.exists():
+            raise HTTPException(409, f"test '{new_id}' already exists")
+        dest.write_text(body.yaml, encoding="utf-8")
+        if new_id != test_id:
+            t.path.unlink(missing_ok=True)
+        spec, errors = load_test_file(dest)
+        state.reload_tests()
+        return {"ok": not errors, "errors": errors, "path": str(dest), "id": new_id}
+
     @app.delete("/api/tests/{test_id}")
     def delete_test(test_id: str):
         state.reload_tests()
