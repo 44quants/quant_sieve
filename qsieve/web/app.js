@@ -1439,8 +1439,8 @@ async function viewLaunch() {
         });
       };
       fInp.addEventListener("input", paint);
-      tagsBox.append(el("div", { class: "btn-row", style: "margin:4px 0" }, fInp), note,
-        legend, chipWrap, dlBar);
+      tagsBox.append(...[el("div", { class: "btn-row", style: "margin:4px 0" }, fInp), note,
+        legend, chipWrap, dlBar].flat().filter(Boolean));
       paint();
     } catch (e) {
       tagsBox.innerHTML = "";
