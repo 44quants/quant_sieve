@@ -1962,10 +1962,32 @@ async function viewReview() {
       }, 1500);
     } catch (err) { toast(err.message, "err"); judgeBtn.disabled = false; }
   };
+  const agentBtn = el("button", { type: "button",
+    "data-tip": "copy a ready-made instruction — paste it to Devin / any agent and it will drive the judge via the API" },
+    "copy for agent");
+  agentBtn.onclick = async () => {
+    if (!judgeSel.value) return toast("no model selected", "err");
+    const m = judgeSel.value;
+    const text = [
+      `QuantSieve (${location.origin}): judge all pending review cases with model "${m}".`,
+      `Steps:`,
+      `1. POST ${location.origin}/api/review/judge with body {"model":"${m}"}`,
+      `2. Poll GET ${location.origin}/api/review/judge until job.running is false`,
+      `3. Report job.judged/job.total and any job.errors to me.`,
+      `Alternative CLI on this machine: qsieve judge -m '${m}'`,
+      `Full API guide: GET ${location.origin}/api/agent`,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      toast("agent instructions copied — paste them to your agent");
+    } catch {
+      toast("clipboard blocked — instructions:\n" + text, "err");
+    }
+  };
   app.append(el("div", { class: "card", style: "margin-bottom:14px;padding:10px 14px" },
     el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
       el("span", { class: "dim", style: "font-size:12px" }, "or let a model judge:"),
-      judgeSel, judgeBtn, judgeProg)));
+      judgeSel, judgeBtn, agentBtn, judgeProg)));
 
   const queue = [...items];
   let idx = 0;
