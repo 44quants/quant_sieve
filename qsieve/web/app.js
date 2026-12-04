@@ -1883,14 +1883,14 @@ async function viewRunDetail(id) {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   };
-  const progLabel = el("span", null, `${r.n_done}/${r.n_cases} cases`);
-  const liveScore = el("span", { class: "mono", style: "margin-left:auto" });
+  const progLabel = el("span", { class: "tps" }, `${r.n_done}/${r.n_cases} cases`);
+  const liveScore = el("span", { class: "mono tps", style: "margin-left:auto" });
   function paintLiveScore(cs) {
     const scored = cs.filter(c => (c.score_human ?? c.score_auto) != null);
     if (!scored.length) { liveScore.textContent = ""; return; }
     const avg = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0) / scored.length;
-    liveScore.textContent = `avg ${avg.toFixed(1)} · ${scored.length} scored`;
-    liveScore.className = "mono " + scoreClass(avg);
+    liveScore.textContent = `avg ${avg.toFixed(1)} · ${scored.length}/${cs.length} scored`;
+    liveScore.className = "mono tps " + scoreClass(avg);
   }
   paintLiveScore(data.cases);
   function spinTick() { spinEl.textContent = SPIN[spinI++ % SPIN.length]; }
