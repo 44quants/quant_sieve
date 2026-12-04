@@ -215,7 +215,8 @@ class DB:
                 WHERE r.status = 'completed'
                 GROUP BY c.test_id, r.model
             )
-            SELECT c.test_id, r.model, r.model_meta_json,
+            SELECT c.test_id, r.model, r.model_meta_json, r.id AS run_id,
+                   r.created_at AS run_at,
                    AVG(COALESCE(c.score_human, c.score_auto)) AS score,
                    COUNT(*) AS n,
                    AVG(c.tps) AS avg_tps,

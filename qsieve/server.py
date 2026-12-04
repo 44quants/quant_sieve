@@ -370,6 +370,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "pending": r["pending"],
                 "n": r["n"],
                 "category": categories.get(r["test_id"], "?"),
+                "run_id": r["run_id"],
+                "run_at": r["run_at"],
             }
             if r.get("avg_tps") is not None and r.get("n"):
                 m["_tps"].append(r["avg_tps"])

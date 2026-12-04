@@ -47,6 +47,90 @@ function toast(msg, kind = "ok") {
   setTimeout(() => t.remove(), 4000);
 }
 
+// ---------------------------------------------------------------- modal
+function showModal(...content) {
+  const card = el("div", { class: "modal-card" }, ...content);
+  const overlay = el("div", { class: "modal-overlay" }, card);
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  overlay.addEventListener("mousedown", e => { if (e.target === overlay) close(); });
+  document.addEventListener("keydown", onKey);
+  document.body.append(overlay);
+  card.querySelector("input,select,button")?.focus();
+  return { card, close };
+}
+
+// leaderboard cell → test details + rerun
+let _modelsCache = null;
+async function ollamaModels() {
+  if (!_modelsCache) _modelsCache = (await api.get("/api/models")).models.map(m => m.name);
+  return _modelsCache;
+}
+
+async function cellModal(m, t, cell) {
+  const { card, close } = showModal(el("div", { class: "loading" }, "loading…"));
+  const models = await ollamaModels().catch(() => []);
+
+  const modelSel = el("select", null,
+    models.length ? models.map(name => el("option", { value: name, selected: name === m.model || null }, name))
+                  : el("option", { value: m.model }, m.model));
+  if (!models.includes(m.model) && models.length)
+    modelSel.prepend(el("option", { value: m.model, selected: true }, m.model + " (not in ollama)"));
+
+  const scoreLine = cell
+    ? el("div", { class: "modal-score" },
+        el("span", { class: "score-num " + scoreClass(cell.score), style: "font-size:26px" },
+           fmtScore(cell.score)),
+        el("span", { class: "dim" },
+           ` · ${cell.n} case(s)` + (cell.pending ? ` · ${cell.pending}⧖ awaiting review` : "")))
+    : el("div", { class: "dim" }, "no completed run for this model × test yet");
+
+  const labChips = Object.entries(t?.labels || {}).flatMap(([k, vs]) =>
+    vs.map(v => el("a", { class: "chip label-chip", href: "#/?labels=" + encodeURIComponent(k + ":" + v) }, `${k}:${v}`)));
+
+  const body = el("div");
+  card.innerHTML = "";
+  card.append(
+    el("div", { class: "modal-head" },
+      el("div", null,
+        el("div", { style: "font-weight:600" }, t?.name || "(test)"),
+        el("div", { class: "dim mono", style: "font-size:11px" }, t?.id || "")),
+      el("button", { class: "chip", type: "button", onclick: close }, "✕")),
+    el("p", { class: "dim", style: "font-size:12px;margin:4px 0 10px" }, t?.description || ""),
+    el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" },
+      t ? el("span", { class: "chip cat" }, t.category) : null,
+      t ? el("span", { class: "chip runner-" + t.runner }, t.runner) : null,
+      t ? el("span", { class: "chip" }, `${t.n_cases} case(s)`) : null,
+      labChips),
+    scoreLine,
+    cell?.run_id ? el("div", { style: "margin:8px 0" },
+      el("a", { class: "btn", href: "#/run/" + cell.run_id },
+         `latest run ${cell.run_at ? cell.run_at.slice(0, 16).replace("T", " ") : ""} →`)) : null,
+    el("div", { class: "btn-row", style: "margin-top:14px;align-items:center" },
+      el("span", { class: "dim", style: "font-size:12px" }, "rerun on"),
+      modelSel,
+      el("button", { class: "primary", type: "button", onclick: rerun }, "▶ rerun"),
+      el("a", { class: "btn",
+                href: `#/launch?tests=${encodeURIComponent(t?.id || "")}&models=${encodeURIComponent(m.model)}` },
+         "custom run →")),
+    body);
+
+  async function rerun() {
+    body.innerHTML = "";
+    body.append(el("div", { class: "dim", style: "margin-top:10px" }, "launching…"));
+    try {
+      const r = await api.post("/api/launch", { tests: [t.id], models: [modelSel.value], options: {} });
+      body.innerHTML = "";
+      body.append(el("div", { class: "notice ok", style: "margin-top:10px" },
+        `queued — this test × ${modelSel.value} will run after any run in progress. `,
+        el("a", { href: "#/run/" + r.run_ids[0], style: "color:inherit;font-weight:600" }, "watch it →")));
+    } catch (e) {
+      body.innerHTML = "";
+      body.append(el("div", { class: "notice err", style: "margin-top:10px" }, e.message));
+    }
+  }
+}
+
 // ---------------------------------------------------------------- mini YAML emitter
 function yamlStr(v, indent) {
   const s = String(v ?? "");
@@ -201,6 +285,7 @@ async function viewDashboard() {
 
   const [lb, tdata] = await Promise.all([api.get("/api/leaderboard"), api.get("/api/tests")]);
   const tests = tdata.tests;
+  const testsById = new Map(tests.map(t => [t.id, t]));
   const cats = {};
   tests.forEach(t => { (cats[t.category] = cats[t.category] || []).push(t.id); });
 
@@ -409,8 +494,11 @@ async function viewDashboard() {
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_ttft_s ?? "–"),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
-            if (!cell) return el("td", { class: "num dim" }, "–");
-            return el("td", { class: "num" }, scoreCell(cell.score, cell.pending));
+            const td = el("td", { class: "num lb-cell", title: "click for test details / rerun" });
+            if (cell) td.append(scoreCell(cell.score, cell.pending));
+            else td.append(el("span", { class: "dim" }, "–"));
+            td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell); };
+            return td;
           }),
           el("td", { class: "num overall" },
             el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))));
@@ -428,9 +516,18 @@ async function viewDashboard() {
 
   paintChips();
   applyFilter();
+
+  // live refresh: when a queued/running benchmark finishes, repaint scores
+  const onDone = async ev => {
+    if (ev.type !== "run_done") return;
+    try { lb.models = (await api.get("/api/leaderboard")).models; applyFilter(); } catch {}
+  };
+  busListeners.add(onDone);
+  routeCleanup = () => busListeners.delete(onDone);
+
   app.append(el("p", { class: "dim", style: "margin-top:10px;font-size:12px" },
     "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means over the visible tests. " +
-    "Click a column header to sort, a row to compare, a chip to filter (key:value; ∅ = unlabeled). Filters live in the URL — shareable."));
+    "Click a column header to sort, a row to compare, a chip to filter, a score cell for test details + one-model rerun. Filters live in the URL — shareable."));
 }
 
 // ---------------------------------------------------------- tests list
@@ -903,7 +1000,9 @@ async function viewLaunch() {
   setActiveNav("launch");
   app.innerHTML = "";
   const [{ tests }, { models }] = await Promise.all([api.get("/api/tests"), api.get("/api/models")]);
-  const preTests = new URLSearchParams(location.hash.split("?")[1] || "").get("tests")?.split(",") || [];
+  const hq = new URLSearchParams(location.hash.split("?")[1] || "");
+  const preTests = hq.get("tests")?.split(",") || [];
+  const preModels = hq.get("models")?.split(",") || [];
 
   app.append(el("div", { class: "page-head" }, el("h1", null, "Launch benchmark", el("span", { class: "sub" }, "tests × models"))));
   const grid = el("div", { class: "launch-grid" });
@@ -932,6 +1031,7 @@ async function viewLaunch() {
   if (!models.length) mGroup.append(el("p", { class: "dim" }, "No models pulled. `ollama pull <model>` first."));
   models.forEach(m => {
     const cb = el("input", { type: "checkbox" });
+    cb.checked = preModels.includes(m.name);
     modelCbs[m.name] = cb;
     mGroup.append(el("label", { class: "model-row" }, cb,
       el("span", { class: "mname" }, m.name),
@@ -946,7 +1046,7 @@ async function viewLaunch() {
   const oSeed = el("input", { type: "number", value: "42" });
   const oTemp = el("input", { type: "number", step: "0.1", value: "0" });
   const oCtx = el("input", { type: "number", value: "8192" });
-  const oTimeout = el("input", { type: "number", value: "300" });
+  const oTimeout = el("input", { type: "number", value: "900" });
   right.append(el("div", { class: "pick-group" }, el("h4", null, "run options"),
     el("div", { class: "form-row" },
       el("div", { class: "field" }, el("label", null, "seed"), oSeed),
