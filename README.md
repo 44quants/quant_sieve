@@ -175,7 +175,12 @@ under test is injected automatically. Grade with `verify_script`.
 - Local-first: Ollama and OpenCode on the same machine. No auth on the UI —
   bind to localhost (default) or put it behind your own proxy.
 - One concurrent run by default (VRAM safety); raise
-  `max_concurrent_runs` in config if your GPUs allow more.
+  `max_concurrent_runs` in config if your GPUs allow more. Extra launches
+  queue — runs execute strictly one at a time.
+- A run owns the GPUs alone: when it starts it **evicts every other
+  resident model** (a mid-session OpenCode/chat model gets unloaded), and
+  using ollama *during* a run pollutes timings and fights for VRAM. Launch
+  benchmarks on an idle daemon.
 - Scores are per-test averages; "overall" is the mean of category means
   so no single category dominates. ELO/pairwise methods are out of scope.
 - Human review is manual by design — flagged cases show ⧖ until scored.
