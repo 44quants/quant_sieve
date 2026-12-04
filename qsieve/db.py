@@ -140,6 +140,18 @@ class DB:
     def bump_done(self, run_id: str) -> None:
         self._x("UPDATE runs SET n_done = n_done + 1 WHERE id = ?", (run_id,))
 
+    def mark_dead_runs_aborted(self) -> int:
+        """Crash recovery — runs left in queued/running state when their
+        process died (SIGKILL, power loss). Only call when you know no live
+        runner exists (e.g. the run lock was just probe-acquired)."""
+        n = self._x(
+            "UPDATE runs SET status = 'aborted', finished_at = ? "
+            "WHERE status IN ('queued','running')", (_now(),))
+        if n:
+            self._x("UPDATE case_results SET status = 'aborted' "
+                    "WHERE status IN ('pending','running')")
+        return n
+
     def get_run(self, run_id: str) -> dict | None:
         row = self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
         return dict(row) if row else None

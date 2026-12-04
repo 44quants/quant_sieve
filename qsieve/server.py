@@ -23,6 +23,7 @@ from .config import Config, get_config
 from .db import DB
 from .engine.ollama import OllamaClient
 from .engine.runner import EventBus, RunJob, Runner
+from .engine.runlock import RunLock, RunLockError
 from .spec import (
     SpecError, TestSpec, load_all, load_test_file,
     matches_labels, parse_label_selector,
@@ -66,6 +67,23 @@ class AppState:
         self.runner = Runner(cfg, self.db, self.tests, self.bus)
         self.ollama = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
         self.pulls: dict[str, dict] = {}
+        self.sweep_dead_runs()
+
+    def sweep_dead_runs(self) -> None:
+        """Runs die with their process — mark rows abandoned by a crashed
+        process 'aborted'. Probe the run lock: if another process (CLI or
+        another server) is actively running, leave statuses alone."""
+        probe = RunLock(self.cfg.home / "run.lock")
+        try:
+            probe.acquire({"via": "sweep"})
+        except RunLockError:
+            return          # a live runner owns those rows
+        try:
+            n = self.db.mark_dead_runs_aborted()
+            if n:
+                self.bus.publish({"type": "run_done", "swept": n})
+        finally:
+            probe.release()
 
     def reload_tests(self) -> None:
         self.tests, self.test_errors = load_all(self.cfg.test_dirs())
