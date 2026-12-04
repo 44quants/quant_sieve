@@ -157,6 +157,7 @@ class Runner:
     ) -> None:
         self.db.set_run_status(run_id, "running", started=True)
         self.bus.publish({"type": "run_start", "run_id": run_id, "model": job.model})
+        self._ensure_exclusive(job.model)
         aborted = False
 
         for spec in specs:
@@ -256,10 +257,23 @@ class Runner:
                 break
 
         self.db.set_run_status(run_id, "aborted" if aborted else "completed", finished=True)
+        # free VRAM — unless the next queued run wants this same model warm
+        if self.db.next_queued_model(run_id) != job.model:
+            self.client.unload(job.model)
         self.bus.publish({"type": "run_done", "run_id": run_id,
                           "status": "aborted" if aborted else "completed"})
 
     # ---------------------------------------------------------- helpers
+
+    def _ensure_exclusive(self, model: str) -> None:
+        """Evict every resident model except `model` — a benchmark run owns the
+        GPUs alone (VRAM headroom + honest timings). Best-effort, never fails a run."""
+        try:
+            for m in self.client.ps():
+                if m and m != model:
+                    self.client.unload(m)
+        except Exception:
+            pass
 
     def _run_opencode(self, spec, case, prompt, model, opts, _delta, _abort):
         workdir = materialize_workspace(spec.workspace_dir, case.workspace_files)

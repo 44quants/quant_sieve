@@ -47,6 +47,12 @@ class OllamaClient:
         r.raise_for_status()
         return r.json().get("models", [])
 
+    def ps(self) -> list[str]:
+        """Names of models currently resident in VRAM."""
+        r = self._client.get("/api/ps", timeout=15)
+        r.raise_for_status()
+        return [m.get("model") or m.get("name") for m in r.json().get("models", [])]
+
     def show(self, model: str) -> dict[str, Any]:
         """Snapshot model metadata for reproducibility (quant, params, ctx)."""
         r = self._client.post("/api/show", json={"model": model})

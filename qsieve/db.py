@@ -140,6 +140,12 @@ class DB:
     def bump_done(self, run_id: str) -> None:
         self._x("UPDATE runs SET n_done = n_done + 1 WHERE id = ?", (run_id,))
 
+    def next_queued_model(self, exclude_run_id: str) -> str | None:
+        row = self._one(
+            "SELECT model FROM runs WHERE status = 'queued' AND id != ? "
+            "ORDER BY created_at LIMIT 1", (exclude_run_id,))
+        return row["model"] if row else None
+
     def mark_dead_runs_aborted(self) -> int:
         """Crash recovery — runs left in queued/running state when their
         process died (SIGKILL, power loss). Only call when you know no live
