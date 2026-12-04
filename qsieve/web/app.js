@@ -42,6 +42,7 @@ const api = {
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const scoreClass = s => s == null ? "" : s >= 70 ? "s-good" : s >= 40 ? "s-mid" : "s-bad";
 const fmtScore = s => s == null ? "–" : (Math.round(s * 10) / 10).toString();
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // '*' = score was overridden by human review or the LLM judge.
 // `note` carries provenance ('[judge <model>] …' or a human's note).
@@ -52,8 +53,8 @@ function scoreCell(score, pending, nHuman) {
   return el("span", { class: "scorebar" },
     el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
     el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
-    nHuman ? ovMark(`${nHuman} case(s) overridden by human review / judge`) : null,
-    pending ? el("span", { class: "chip", "data-tip": `${pending} case(s) awaiting human review` }, `${pending}⧖`) : null);
+    nHuman ? ovMark(`${plural(nHuman, "case")} overridden by human review / judge`) : null,
+    pending ? el("span", { class: "chip", "data-tip": `${plural(pending, "case")} awaiting human review` }, `${pending}⧖`) : null);
 }
 
 // opencode --format json event stream → compact action log for review.
@@ -210,7 +211,7 @@ async function cellModal(m, t, cell, lbModels) {
       ? el("div", { class: "modal-score" },
           el("span", { class: "score-num " + scoreClass(c.score), style: "font-size:26px" }, fmtScore(c.score)),
           el("span", { class: "dim" },
-             ` · ${c.n} case(s)` + (c.pending ? ` · ${c.pending}⧖ awaiting review` : "")))
+             ` · ${plural(c.n, "case")}` + (c.pending ? ` · ${c.pending}⧖ awaiting review` : "")))
       : el("div", { class: "blank" },
           el("span", { class: "blank-glyph" }, "∅"),
           el("div", null,
@@ -715,7 +716,7 @@ async function viewDashboard() {
         const { overall, anyHuman } = agg(m);
         const tr = el("tr", null,
           el("td", null, el("span", { class: "model-name" }, m.model),
-            m.perf?.timeouts ? el("span", { class: "chip", "data-tip": `${m.perf.timeouts} timed-out case(s)` }, ` ${m.perf.timeouts}⏱`) : null),
+            m.perf?.timeouts ? el("span", { class: "chip", "data-tip": `${plural(m.perf.timeouts, "timed-out case")}` }, ` ${m.perf.timeouts}⏱`) : null),
           el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
@@ -817,7 +818,7 @@ async function viewDashboard() {
         g.ids.slice().sort(tSort).forEach(tid => {
           const t = testsById.get(tid);
           tbody.append(el("tr", null,
-            el("td", { class: "mono", "data-tip": tid + (t ? ` · ${t.n_cases} cases` : "") }, tid.replace(/^(en|pl|agentic)-/, ""),
+            el("td", { class: "mono", "data-tip": tid + (t ? ` · ${plural(t.n_cases, "case")}` : "") }, tid.replace(/^(en|pl|agentic)-/, ""),
                el("span", { class: "dim", style: "font-size:10px" }, t ? ` · ${t.n_cases}c` : "")),
             models.map(m => {
               const cell = m.tests[tid];
@@ -902,7 +903,7 @@ async function viewTests() {
           el("div", { class: "desc" }, t.description || ""),
           el("div", { class: "meta" },
             el("span", { class: "chip runner-" + t.runner }, t.runner),
-            el("span", { class: "chip" }, `${t.n_cases} cases`),
+            el("span", { class: "chip" }, plural(t.n_cases, "case")),
             Object.entries(t.labels || {}).flatMap(([k, vs]) => vs.map(v =>
               el("span", { class: "chip label-chip", "data-tip": "click to filter by " + k + ":" + v,
                 onclick: e => {
@@ -1332,7 +1333,7 @@ function viewTestNew(editId) {
     dirty = false;
     sync();
     statusBox.append(el("div", { class: "ok-list", style: "margin-top:10px" },
-      `✓ loaded '${s.id}' — ${s.cases.length} case(s)` +
+      `✓ loaded '${s.id}' — ${plural(s.cases.length, "case")}` +
       (raw ? `, ${raw} kept as raw YAML` : "") +
       (r.errors?.length ? ` (warnings: ${r.errors.length})` : "")));
   }
@@ -1883,7 +1884,7 @@ async function viewRunDetail(id) {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
     }
   };
-  const progLabel = el("span", { class: "tps" }, `${r.n_done}/${r.n_cases} cases`);
+  const progLabel = el("span", { class: "tps" }, `${r.n_done}/${plural(r.n_cases, "case")}`);
   const liveScore = el("span", { class: "mono tps", style: "margin-left:auto" });
   function paintLiveScore(cs) {
     // 'scored' = final verdicts only — needs_review cases carry a provisional
@@ -2003,7 +2004,7 @@ async function viewRunDetail(id) {
       statusEl.textContent = d.run.status;
       syncAbort(d.run.status);
       progress.style.width = (d.run.n_cases ? d.run.n_done / d.run.n_cases * 100 : 0) + "%";
-      progLabel.textContent = `${d.run.n_done}/${d.run.n_cases} cases`;
+      progLabel.textContent = `${d.run.n_done}/${plural(d.run.n_cases, "case")}`;
       paintLiveScore(d.cases);
       const active = d.run.status === "running" || d.run.status === "queued";
       setSpin(active);
@@ -2048,7 +2049,7 @@ async function viewReview() {
   app.innerHTML = "";
   const { items } = await api.get("/api/review");
   app.append(el("div", { class: "page-head" },
-    el("h1", null, "Human review", el("span", { class: "sub" }, `${items.length} case(s) waiting`))));
+    el("h1", null, "Human review", el("span", { class: "sub" }, `${plural(items.length, "case")} waiting`))));
   if (!items.length) {
     app.append(el("div", { class: "card", style: "text-align:center;padding:40px" },
       el("p", { class: "dim" }, "Nothing to review — all deterministic graders agree. ◈")));
@@ -2097,7 +2098,7 @@ async function viewReview() {
           }
           clearInterval(poll);
           if (job.judged != null) {
-            toast(`judge scored ${job.judged}/${job.total} case(s)` +
+            toast(`judge scored ${job.judged}/${job.total} ${plural(job.total, "case")}` +
                   (job.errors?.length ? ` — ${job.errors.length} failed` : ""));
           }
           viewReview();
