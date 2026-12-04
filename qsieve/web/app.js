@@ -1895,7 +1895,7 @@ async function viewRunDetail(id) {
     const avg = sum / scored.length;
     // the bracket is the computation itself: points earned / points possible = avg%
     const sumR = Math.round(sum * 10) / 10;
-    liveScore.textContent = `avg ${avg.toFixed(1)}% (${sumR}/${scored.length * 100})`;
+    liveScore.textContent = `${avg.toFixed(1)}% (${sumR}/${scored.length * 100} points)`;
     liveScore.className = "mono tps " + scoreClass(avg);
   }
   paintLiveScore(data.cases);
