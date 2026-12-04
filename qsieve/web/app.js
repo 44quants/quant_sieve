@@ -20,14 +20,18 @@ function el(tag, attrs, ...kids) {
   return n;
 }
 
+async function _apiErr(r) {
+  const j = await r.json().catch(() => null);
+  return new Error(j?.detail || `HTTP ${r.status}`);
+}
 const api = {
-  async get(p) { const r = await fetch(p); if (!r.ok) throw new Error(await r.text()); return r.json(); },
+  async get(p) { const r = await fetch(p); if (!r.ok) throw await _apiErr(r); return r.json(); },
   async post(p, body) {
     const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
-    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || await r.text());
+    if (!r.ok) throw await _apiErr(r);
     return r.json();
   },
-  async del(p) { const r = await fetch(p, { method: "DELETE" }); if (!r.ok) throw new Error(await r.text()); return r.json(); },
+  async del(p) { const r = await fetch(p, { method: "DELETE" }); if (!r.ok) throw await _apiErr(r); return r.json(); },
 };
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -1138,17 +1142,21 @@ async function viewLaunch() {
   // ---- pull a model from the ollama registry
   const pullRows = {};
   const pullsBox = el("div");
-  const tagInp = el("input", { placeholder: "model name — llama3.1, gemma3, SpeakLeash/…" });
-  const tagsBox = el("div", { class: "tag-results" });
+  const tagInp = el("input", { placeholder: "search models — gemma, qwen, bielik…" });
+  const tagsBox = el("div");
   const pullMsg = el("div", { style: "margin-top:6px" });
-  async function findTags() {
-    const name = tagInp.value.trim();
-    if (!name) return;
+  let lastHits = null;
+
+  async function browseTags(name, meta) {
     tagsBox.innerHTML = "";
-    tagsBox.append(el("div", { class: "dim", style: "font-size:11px" }, "querying registry…"));
+    tagsBox.append(el("div", { class: "dim", style: "font-size:11px" }, `loading tags for ${name}…`));
     try {
       const r = await api.get("/api/registry/tags?name=" + encodeURIComponent(name));
       tagsBox.innerHTML = "";
+      tagsBox.append(el("div", { style: "margin:4px 0;font-size:12px" },
+        el("a", { href: "#", onclick: e => { e.preventDefault(); paintHits(lastHits); } }, "← models"),
+        "  ", el("b", { class: "mono" }, name),
+        meta?.downloads ? el("span", { class: "dim" }, ` · ⬇ ${meta.downloads}`) : null));
       if (!r.tags.length) { tagsBox.append(el("div", { class: "dim" }, "no tags")); return; }
       const chipWrap = el("div", { class: "tag-results" });
       const fInp = el("input", { placeholder: "filter tags — e.g. q4_K_M", style: "width:170px" });
@@ -1160,9 +1168,9 @@ async function viewLaunch() {
         note.textContent = `${rows.length}/${r.tags.length} tags — click to pull`;
         rows.slice(0, 80).forEach(row => {
           const full = name + ":" + row.tag;
-          const meta = [row.size, (row.ctx || "").replace(" context window", "")].filter(Boolean).join(" · ");
+          const m = [row.size, (row.ctx || "").replace(" context window", "")].filter(Boolean).join(" · ");
           const b = el("button", { type: "button", class: "chip facet-chip", title: "pull " + full },
-            row.tag, meta ? el("span", { class: "dim", style: "margin-left:5px" }, meta) : null);
+            row.tag, m ? el("span", { class: "dim", style: "margin-left:5px" }, m) : null);
           b.onclick = async () => {
             try { await api.post("/api/models/pull", { name: full }); b.classList.add("on"); b.disabled = true; refreshPulls(); }
             catch (e) { toast(e.message, "err"); }
@@ -1178,6 +1186,51 @@ async function viewLaunch() {
       tagsBox.append(el("div", { class: "err-list" }, "✗ " + e.message));
     }
   }
+
+  function paintHits(models) {
+    lastHits = models;
+    tagsBox.innerHTML = "";
+    if (!models?.length) { tagsBox.append(el("div", { class: "dim" }, "no models matched")); return; }
+    models.forEach(m => {
+      const row = el("div", { class: "model-hit", title: "browse " + m.name + " tags" },
+        el("div", null,
+          el("span", { class: "mono", style: "font-size:12px" }, m.name),
+          el("span", { class: "dim", style: "font-size:10.5px;margin-left:8px" },
+            [m.downloads ? "⬇ " + m.downloads : "", m.n_tags ? m.n_tags + " tags" : "", m.ctx].filter(Boolean).join(" · ")),
+          m.capabilities.map(c => el("span", { class: "chip", style: "margin-left:5px" }, c))),
+        m.description ? el("div", { class: "dim", style: "font-size:11px;margin-top:2px" }, m.description) : null,
+        m.sizes.length ? el("div", { style: "margin-top:3px" },
+          m.sizes.map(s => el("span", { class: "chip facet-chip", style: "margin-right:4px" }, s))) : null);
+      row.onclick = () => browseTags(m.name, m);
+      tagsBox.append(row);
+    });
+  }
+
+  async function findModels() {
+    const q = tagInp.value.trim();
+    if (!q) return;
+    if (q.includes(":")) {          // direct name:tag — offer instant pull
+      tagsBox.innerHTML = "";
+      const b = el("button", { type: "button", class: "chip facet-chip" }, "pull " + q);
+      b.onclick = async () => {
+        try { await api.post("/api/models/pull", { name: q }); b.classList.add("on"); b.disabled = true; refreshPulls(); }
+        catch (e) { toast(e.message, "err"); }
+      };
+      tagsBox.append(b);
+      return browseTags(q.split(":")[0]);
+    }
+    tagsBox.innerHTML = "";
+    tagsBox.append(el("div", { class: "dim", style: "font-size:11px" }, "searching ollama registry…"));
+    try {
+      const r = await api.get("/api/registry/search?q=" + encodeURIComponent(q));
+      if (r.models.length) return paintHits(r.models);
+      await browseTags(q);          // search missed — try it as an exact name
+    } catch (e) {
+      tagsBox.innerHTML = "";
+      tagsBox.append(el("div", { class: "err-list" }, "✗ " + e.message));
+    }
+  }
+
   function refreshPulls() {
     api.get("/api/models/pulls").then(({ pulls }) => {
       pullsBox.innerHTML = "";
@@ -1194,12 +1247,12 @@ async function viewLaunch() {
       }
     }).catch(() => {});
   }
-  tagInp.addEventListener("keydown", e => { if (e.key === "Enter") findTags(); });
+  tagInp.addEventListener("keydown", e => { if (e.key === "Enter") findModels(); });
   const pullBox = el("details", { class: "pick-group pull-box" },
     el("summary", null, "⬇ pull a model from the ollama registry"),
     el("div", { style: "margin-top:8px" },
       el("div", { class: "btn-row" }, tagInp,
-        el("button", { type: "button", onclick: findTags }, "find tags")),
+        el("button", { type: "button", onclick: findModels }, "search")),
       tagsBox, pullMsg, pullsBox));
   right.append(pullBox);
   refreshPulls();
@@ -1232,7 +1285,8 @@ async function viewLaunch() {
       optField("timeout s", oTimeout, "per-case wall-clock limit. Thinking models can need ≥600–900s.")),
     el("div", { class: "dim", style: "font-size:11px" }, "tip: fill only what you want to override", ctxHint)));
 
-  const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" }, "🚀 Launch");
+  const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" });
+  launchBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg> Launch';
   const msg = el("div", { style: "margin-top:10px" });
   launchBtn.onclick = async () => {
     const selT = Object.entries(testCbs).filter(([, c]) => c.checked).map(([k]) => k);

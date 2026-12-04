@@ -316,6 +316,46 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ---- registry browse + pull
 
+    @app.get("/api/registry/search")
+    def registry_search(q: str):
+        """Search ollama.com for models by name — returns download counts,
+        sizes, context, capabilities per match."""
+        q = q.strip()
+        if not q:
+            raise HTTPException(400, "q required")
+        try:
+            r = httpx.get("https://ollama.com/search", params={"q": q}, timeout=20,
+                          headers={"User-Agent": "Mozilla/5.0"})
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"registry unreachable: {e}")
+        r.raise_for_status()
+        out = []
+        for li in re.findall(r'<li[^>]*>(.*?)</li>', r.text, re.S):
+            a = re.search(r'<a href="/([^"]+)" class="group grid', li)
+            if not a:
+                continue
+            href = a.group(1)
+            name = href[len("library/"):] if href.startswith("library/") else href
+            desc = re.search(r'line-clamp-2[^>]*>(.*?)</p>', li, re.S)
+            dl = re.search(r'title="([\d,]+) downloads"', li)
+            ntags = re.search(r'<span\s*>(\d+)\s*tags?</span>', li)
+            ctx = re.search(r'title="Context window".*?<span[^>]*>\s*([^<]+?)\s*</span>', li, re.S)
+            caps = re.findall(r'bg-indigo-50[^>]*>\s*([a-z]+)\s*</span>', li)
+            sizes = re.findall(r'bg-\[#ddf4ff\][^>]*>\s*([a-z0-9.]+)\s*</span>', li)
+            updated = re.search(r'title="Updated ([^"]+)"', li)
+            dl_disp = re.search(r'downloads"[^>]*>.*?<span\s*>([^<]+?)\s*</span>', li, re.S)
+            out.append({
+                "name": name,
+                "description": desc.group(1).strip() if desc else "",
+                "downloads": dl_disp.group(1).strip() if dl_disp else (dl.group(1) if dl else ""),
+                "n_tags": int(ntags.group(1)) if ntags else 0,
+                "ctx": ctx.group(1) if ctx else "",
+                "capabilities": caps,
+                "sizes": sizes,
+                "updated": updated.group(1) if updated else "",
+            })
+        return {"models": out}
+
     _TAG_LINK = r'([A-Za-z0-9][A-Za-z0-9._-]*)"'
     _TAG_META = re.compile(
         r'font-mono">\s*([0-9a-f]{8,})</span>\s*•\s*'
