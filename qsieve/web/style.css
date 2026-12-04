@@ -230,10 +230,10 @@ button, .btn {
   min-height: 36px; touch-action: manipulation;
 }
 button:hover, .btn:hover { border-color: var(--dim); }
-button.primary {
+button.primary, .btn.primary {
   background: var(--grad); color: #081018; border: none; font-weight: 700;
 }
-button.primary:hover { filter: brightness(1.1); }
+button.primary:hover, .btn.primary:hover { filter: brightness(1.1); }
 button.danger { color: var(--red); border-color: rgba(248,113,113,0.4); }
 button:disabled { opacity: 0.4; cursor: default; }
 input, select, textarea {

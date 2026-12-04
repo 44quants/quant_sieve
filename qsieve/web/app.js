@@ -760,6 +760,8 @@ async function viewDashboard() {
 }
 
 // ---------------------------------------------------------- tests list
+let testsFilter = { q: "", sel: {} };
+
 async function viewTests() {
   setActiveNav("tests");
   app.innerHTML = "";
@@ -771,24 +773,113 @@ async function viewTests() {
 
   errors?.forEach(e => app.append(el("div", { class: "notice warn mono" }, e)));
 
-  const byCat = {};
-  tests.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
-  for (const cat of Object.keys(byCat).sort()) {
-    app.append(el("h2", null, cat));
-    const grid = el("div", { class: "test-grid" });
-    byCat[cat].forEach(t => {
-      const card = el("div", { class: "test-card" },
-        el("h3", null, t.name, el("span", { class: "tid" }, t.id)),
-        el("div", { class: "desc" }, t.description || ""),
-        el("div", { class: "meta" },
-          el("span", { class: "chip runner-" + t.runner }, t.runner),
-          el("span", { class: "chip" }, `${t.n_cases} cases`),
-          t.tags.map(tag => el("span", { class: "chip" }, tag))));
-      card.onclick = () => location.hash = "#/test/" + t.id;
-      grid.append(card);
+  // ---- filter bar: name search + label facet chips (same semantics as Compare)
+  const facets = {};
+  tests.forEach(t => {
+    for (const [k, vals] of Object.entries(t.labels || {}))
+      vals.forEach(v => {
+        const m = facets[k] = facets[k] || new Map();
+        m.set(v, (m.get(v) || 0) + 1);
+      });
+  });
+
+  const countEl = el("span", { class: "dim", style: "font-size:12px" });
+  const searchInp = el("input", {
+    placeholder: "filter tests by name — comma-separates several",
+    value: testsFilter.q, class: "lb-search",
+  });
+  const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
+  const chipsBox = el("div", { class: "facet-row" });
+  const gridBox = el("div");
+
+  function paintChips() {
+    chipsBox.innerHTML = "";
+    Object.keys(facets).sort().forEach(k => {
+      const group = el("span", { class: "facet" }, el("span", { class: "facet-key" }, k + ":"));
+      [...facets[k].keys()].sort().forEach(v => {
+        const on = testsFilter.sel[k]?.has(v);
+        const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
+          title: `${facets[k].get(v)} test(s)` }, v);
+        chip.onclick = () => {
+          const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
+          on ? s.delete(v) : s.add(v);
+          if (!s.size) delete testsFilter.sel[k];
+          paintChips(); applyFilter();
+        };
+        group.append(chip);
+      });
+      const nNone = tests.filter(t => !(t.labels || {})[k]).length;
+      if (nNone) {
+        const on = testsFilter.sel[k]?.has("_none");
+        const chip = el("button", { type: "button", class: "chip facet-chip none" + (on ? " on" : ""),
+          title: `${nNone} test(s) with no ${k}` }, "∅");
+        chip.onclick = () => {
+          const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
+          on ? s.delete("_none") : s.add("_none");
+          if (!s.size) delete testsFilter.sel[k];
+          paintChips(); applyFilter();
+        };
+        group.append(chip);
+      }
+      chipsBox.append(group);
     });
-    app.append(grid);
   }
+
+  function applyFilter() {
+    const vis = tests.filter(t => testMatches(t, testsFilter.sel, testsFilter.q));
+    countEl.textContent = `${vis.length}/${tests.length} tests`;
+    clearBtn.style.display = (vis.length !== tests.length) ? "" : "none";
+    gridBox.innerHTML = "";
+    if (!vis.length) {
+      gridBox.append(el("div", { class: "card", style: "text-align:center;padding:30px" },
+        el("p", { class: "dim" }, "No tests match the filter.")));
+      return;
+    }
+    const byCat = {};
+    vis.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
+    for (const cat of Object.keys(byCat).sort()) {
+      gridBox.append(el("h2", null, cat));
+      const grid = el("div", { class: "test-grid" });
+      byCat[cat].forEach(t => {
+        const card = el("div", { class: "test-card" },
+          el("h3", null, t.name, el("span", { class: "tid" }, t.id)),
+          el("div", { class: "desc" }, t.description || ""),
+          el("div", { class: "meta" },
+            el("span", { class: "chip runner-" + t.runner }, t.runner),
+            el("span", { class: "chip" }, `${t.n_cases} cases`),
+            Object.entries(t.labels || {}).flatMap(([k, vs]) => vs.map(v =>
+              el("span", { class: "chip label-chip", title: "click to filter by " + k + ":" + v,
+                onclick: e => {
+                  e.stopPropagation();
+                  const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
+                  s.has(v) ? s.delete(v) : s.add(v);
+                  if (!s.size) delete testsFilter.sel[k];
+                  paintChips(); applyFilter();
+                } }, `${k}:${v}`))),
+            t.tags.map(tag => el("span", { class: "chip" }, tag))));
+        card.onclick = () => location.hash = "#/test/" + t.id;
+        grid.append(card);
+      });
+      gridBox.append(grid);
+    }
+  }
+
+  clearBtn.onclick = () => {
+    testsFilter = { q: "", sel: {} };
+    searchInp.value = ""; paintChips(); applyFilter();
+  };
+  let searchTimer = null;
+  searchInp.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { testsFilter.q = searchInp.value; applyFilter(); }, 250);
+  });
+
+  app.append(el("div", { class: "card filter-card" },
+    el("div", { class: "facet-row" }, searchInp, clearBtn, countEl),
+    chipsBox));
+  app.append(gridBox);
+  paintChips();
+  applyFilter();
 }
 
 // ---------------------------------------------------------- test detail
