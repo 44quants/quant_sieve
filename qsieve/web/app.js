@@ -384,7 +384,7 @@ async function checkOllama() {
   const n = $("#ollama-status");
   try {
     const { models } = await api.get("/api/models");
-    n.textContent = `ollama · ${models.length} model(s)`;
+    n.textContent = `ollama · ${plural(models.length, "model")}`;
     n.className = "nav-right ok";
   } catch {
     n.textContent = "ollama unreachable";
@@ -459,7 +459,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
       [...facets[k].keys()].sort().forEach(v => {
         const on = filter.sel[k]?.has(v);
         const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
-          "data-tip": `${facets[k].get(v)} test(s) — click to filter` }, v);
+          "data-tip": `${plural(facets[k].get(v), "test")} — click to filter` }, v);
         chip.onclick = () => toggle(k, v);
         group.append(chip);
       });
@@ -467,7 +467,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
       if (nNone) {
         const on = filter.sel[k]?.has("_none");
         const chip = el("button", { type: "button", class: "chip facet-chip none" + (on ? " on" : ""),
-          "data-tip": `${nNone} test(s) with no ${k} — click to filter` }, "∅");
+          "data-tip": `${plural(nNone, "test")} with no ${k} — click to filter` }, "∅");
         chip.onclick = () => toggle(k, "_none");
         group.append(chip);
       }
