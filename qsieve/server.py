@@ -498,6 +498,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(404, f"model '{name}' not found")
         if r.status_code >= 400:
             raise HTTPException(r.status_code, f"ollama delete failed: {r.text[:200]}")
+        state.db.archive_model(name)  # benchmark data hidden, not deleted
+        return {"ok": True}
+
+    @app.get("/api/models/archived")
+    def archived_models():
+        return {"models": state.db.archived_models()}
+
+    @app.post("/api/models/{name:path}/unarchive")
+    def unarchive_model(name: str):
+        state.db.unarchive_model(name)
         return {"ok": True}
 
     # ------------------------------------------------------------ runs

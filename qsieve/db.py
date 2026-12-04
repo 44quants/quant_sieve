@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS case_results (
 CREATE INDEX IF NOT EXISTS idx_cases_run ON case_results(run_id);
 CREATE INDEX IF NOT EXISTS idx_cases_test ON case_results(test_id);
 CREATE INDEX IF NOT EXISTS idx_cases_review ON case_results(status) WHERE status = 'needs_review';
+
+-- tombstones: benchmark data of a deleted model is hidden, not dropped
+CREATE TABLE IF NOT EXISTS model_archive (
+    model TEXT PRIMARY KEY,
+    archived_at TEXT NOT NULL
+);
 """
 
 
@@ -163,8 +169,26 @@ class DB:
         return dict(row) if row else None
 
     def list_runs(self, limit: int = 100) -> list[dict]:
-        rows = self._q("SELECT * FROM runs ORDER BY created_at DESC LIMIT ?", (limit,))
+        rows = self._q(
+            """SELECT * FROM runs
+               WHERE model NOT IN (SELECT model FROM model_archive)
+               ORDER BY created_at DESC LIMIT ?""",
+            (limit,),
+        )
         return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ model archive
+
+    def archive_model(self, model: str) -> None:
+        self._x("INSERT OR REPLACE INTO model_archive (model, archived_at) VALUES (?, ?)",
+                (model, _now()))
+
+    def unarchive_model(self, model: str) -> None:
+        self._x("DELETE FROM model_archive WHERE model = ?", (model,))
+
+    def archived_models(self) -> list[dict]:
+        return [dict(r) for r in self._q(
+            "SELECT model, archived_at FROM model_archive ORDER BY archived_at DESC")]
 
     # ------------------------------------------------------------ cases
 
@@ -203,6 +227,7 @@ class DB:
             """SELECT c.*, r.model FROM case_results c
                JOIN runs r ON r.id = c.run_id
                WHERE c.status = 'needs_review'
+                 AND r.model NOT IN (SELECT model FROM model_archive)
                ORDER BY c.run_id DESC, c.id LIMIT ?""",
             (limit,),
         )
@@ -246,7 +271,7 @@ class DB:
             FROM case_results c
             JOIN runs r ON r.id = c.run_id
             JOIN latest l ON l.test_id = c.test_id AND l.model = r.model AND l.latest_ts = r.created_at
-            WHERE r.status = 'completed'
+            WHERE r.status = 'completed' AND r.model NOT IN (SELECT model FROM model_archive)
             GROUP BY c.test_id, r.model
             """
         )
@@ -258,6 +283,7 @@ class DB:
                       r.created_at
                FROM case_results c JOIN runs r ON r.id = c.run_id
                WHERE r.model = ? AND r.status = 'completed'
+                 AND r.model NOT IN (SELECT model FROM model_archive)
                ORDER BY c.test_id, c.case_id, r.created_at""",
             (model,),
         )
@@ -267,6 +293,7 @@ class DB:
         rows = self._q(
             """SELECT model, model_meta_json, COUNT(DISTINCT id) AS runs, MAX(created_at) AS last
                FROM runs WHERE status = 'completed'
+                 AND model NOT IN (SELECT model FROM model_archive)
                GROUP BY model ORDER BY last DESC"""
         )
         return [dict(r) for r in rows]

@@ -1450,16 +1450,19 @@ async function viewLaunch() {
       const cb = el("input", { type: "checkbox" });
       cb.checked = preModels.includes(m.name) || was[m.name] || false;
       modelCbs[m.name] = cb;
-      const del = el("span", { class: "model-del", "data-tip": "delete model" }, "✕");
+      const del = el("button", { type: "button", class: "danger mrow-del",
+        "data-tip": "remove from the ollama daemon — benchmark results are archived, not deleted" }, "Delete");
       const warn = el("div", { class: "model-warn", style: "display:none" });
       const wrap = el("div", null,
-        el("label", { class: "model-row" }, cb,
-          el("span", { class: "mname" }, m.name),
-          el("span", { class: "mmeta" },
-            el("span", { class: "chip" }, m.quant || "?"),
-            el("span", { class: "chip" }, m.parameter_size || "?"),
-            el("span", { class: "chip" }, m.size_gb + "GB"),
-            del)),
+        el("div", { class: "model-row" },
+          el("label", { class: "mrow-hit" }, cb,
+            el("span", { class: "mrow-main" },
+              el("span", { class: "mname", "data-tip": m.name }, m.name),
+              el("span", { class: "mmeta" },
+                el("span", { class: "chip" }, m.quant || "?"),
+                el("span", { class: "chip" }, m.parameter_size || "?"),
+                el("span", { class: "chip" }, m.size_gb + "GB")))),
+          del),
         warn);
       del.onclick = e => {
         e.preventDefault(); e.stopPropagation();
@@ -1474,10 +1477,11 @@ async function viewLaunch() {
           try {
             await api.del("/api/models/" + encodeURIComponent(m.name));
             api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
+            paintArchived();
           } catch (err) { toast(err.message, "err"); yes.disabled = false; }
         };
         warn.append(
-          el("span", null, "⚠ system-level delete — removes the model from the ollama daemon; all tools lose it (qsieve, opencode, other apps)"),
+          el("span", null, "⚠ removes the model from the ollama daemon — every tool loses it (qsieve, opencode, other apps). Benchmark results are archived, not deleted — restorable below."),
           el("span", { class: "btn-row", style: "margin-top:5px" }, yes, no));
       };
       mGroup.append(wrap);
@@ -1485,6 +1489,31 @@ async function viewLaunch() {
   }
   paintModels(models);
   right.append(mGroup);
+
+  // archived results — models deleted from ollama keep their data, hidden until restored
+  const archBox = el("div");
+  async function paintArchived() {
+    try {
+      const { models: archived } = await api.get("/api/models/archived");
+      archBox.innerHTML = "";
+      archBox.className = archived.length ? "pick-group" : "";
+      if (!archived.length) return;
+      archBox.append(el("h4", null, "archived results ",
+        el("span", { class: "dim", style: "font-weight:400;font-size:10px" }, "hidden everywhere — restorable")));
+      archived.forEach(a => {
+        archBox.append(el("div", { class: "arch-row" },
+          el("span", { class: "mono dim", "data-tip": a.model }, a.model),
+          el("span", { class: "dim", style: "font-size:10px" }, (a.archived_at || "").slice(0, 10)),
+          el("a", { href: "#", onclick: async e => {
+            e.preventDefault();
+            try { await api.post("/api/models/" + encodeURIComponent(a.model) + "/unarchive", {}); paintArchived(); }
+            catch (err) { toast(err.message, "err"); }
+          } }, "restore")));
+      });
+    } catch {}
+  }
+  paintArchived();
+  right.append(archBox);
 
   // ---- pull a model from the ollama registry
   const pullRows = {};
