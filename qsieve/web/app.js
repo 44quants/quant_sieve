@@ -817,7 +817,7 @@ async function viewDashboard() {
         g.ids.slice().sort(tSort).forEach(tid => {
           const t = testsById.get(tid);
           tbody.append(el("tr", null,
-            el("td", { class: "mono", "data-tip": tid }, tid.replace(/^(en|pl|agentic)-/, ""),
+            el("td", { class: "mono", "data-tip": tid + (t ? ` · ${t.n_cases} cases` : "") }, tid.replace(/^(en|pl|agentic)-/, ""),
                el("span", { class: "dim", style: "font-size:10px" }, t ? ` · ${t.n_cases}c` : "")),
             models.map(m => {
               const cell = m.tests[tid];
