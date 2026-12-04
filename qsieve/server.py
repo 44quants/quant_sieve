@@ -21,7 +21,10 @@ from .config import Config, get_config
 from .db import DB
 from .engine.ollama import OllamaClient
 from .engine.runner import EventBus, RunJob, Runner
-from .spec import SpecError, TestSpec, load_all, load_test_file
+from .spec import (
+    SpecError, TestSpec, load_all, load_test_file,
+    matches_labels, parse_label_selector,
+)
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
 
@@ -71,6 +74,7 @@ def _spec_summary(t: TestSpec) -> dict[str, Any]:
         "version": t.version,
         "category": t.category,
         "tags": t.tags,
+        "labels": t.labels,
         "runner": t.runner,
         "n_cases": len(t.cases),
         "path": str(t.path),
@@ -96,11 +100,39 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ tests
 
+    def _match(t: TestSpec, labels: str | None, q: str | None) -> bool:
+        if not matches_labels(t.labels, parse_label_selector(labels)):
+            return False
+        terms = [s.strip().lower() for s in (q or "").split(",") if s.strip()]
+        if terms:
+            hay = f"{t.id} {t.name} {t.category}".lower()
+            return any(term in hay for term in terms)
+        return True
+
     @app.get("/api/tests")
-    def list_tests():
+    def list_tests(labels: str | None = None, q: str | None = None):
         state.reload_tests()
-        return {"tests": [_spec_summary(t) for t in state.tests.values()],
+        return {"tests": [_spec_summary(t) for t in state.tests.values()
+                          if _match(t, labels, q)],
                 "errors": state.test_errors}
+
+    @app.get("/api/labels")
+    def label_facets():
+        """Label vocabulary: {key: {value: count}} across all loaded tests."""
+        state.reload_tests()
+        facets: dict[str, dict[str, int]] = {}
+        none_counts: dict[str, int] = {}
+        all_keys: set[str] = set()
+        for t in state.tests.values():
+            all_keys.update(t.labels)
+            for k, vals in t.labels.items():
+                for v in vals:
+                    facets.setdefault(k, {})[v] = facets.setdefault(k, {}).get(v, 0) + 1
+        for k in all_keys:
+            n = sum(1 for t in state.tests.values() if k not in t.labels)
+            if n:
+                none_counts[k] = n
+        return {"labels": facets, "unlabeled": none_counts, "n_tests": len(state.tests)}
 
     @app.get("/api/tests/{test_id}")
     def test_detail(test_id: str):
@@ -182,6 +214,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return {"ok": not errors, "errors": errors, "doc": doc, "spec": {
             "id": spec.id, "name": spec.name, "description": spec.description,
             "version": spec.version, "category": spec.category, "tags": spec.tags,
+            "labels": spec.labels,
             "runner": spec.runner, "defaults": spec.defaults, "weight": spec.weight,
             "cases": cases,
         }}
@@ -304,8 +337,22 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     # ------------------------------------------------------------ leaderboard
 
     @app.get("/api/leaderboard")
-    def leaderboard():
+    def leaderboard(labels: str | None = None, q: str | None = None):
         state.reload_tests()
+        sel = parse_label_selector(labels)
+        qterms = [s.strip().lower() for s in (q or "").split(",") if s.strip()]
+
+        def test_visible(tid: str) -> bool:
+            t = state.tests.get(tid)
+            if t is None:  # test was deleted since the run
+                return not sel and not qterms
+            if not matches_labels(t.labels, sel):
+                return False
+            if qterms:
+                hay = f"{t.id} {t.name} {t.category}".lower()
+                return any(term in hay for term in qterms)
+            return True
+
         rows = state.db.leaderboard()
         categories = {tid: t.category for tid, t in state.tests.items()}
         models: dict[str, dict] = {}
@@ -316,6 +363,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "tests": {},
                 "_tps": [], "_ttft": [], "_timeouts": 0, "_cases": 0,
             })
+            if not test_visible(r["test_id"]):
+                continue
             m["tests"][r["test_id"]] = {
                 "score": round(r["score"], 2) if r["score"] is not None else None,
                 "pending": r["pending"],

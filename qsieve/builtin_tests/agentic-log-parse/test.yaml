@@ -6,6 +6,9 @@ description: >
   correctness are verified by parsing the script's stdout.
 category: agentic/coding
 tags: [agentic, python, parsing]
+labels:
+  origin: ai
+  domain: agentic
 runner: opencode
 version: 1
 defaults:

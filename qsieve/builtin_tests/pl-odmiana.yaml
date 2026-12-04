@@ -5,6 +5,10 @@ description: >
   Krótka odpowiedź wymagana, grader sprawdza dokładną formę.
 category: polish/gramatyka
 tags: [polish, declension, grammar]
+labels:
+  origin: ai
+  domain: linguistics
+  lang: pl
 runner: ollama
 version: 1
 defaults:

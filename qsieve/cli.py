@@ -153,17 +153,51 @@ app.add_typer(list_app, name="list")
 
 
 @list_app.command("tests")
-def list_tests_cmd():
+def list_tests_cmd(
+    labels: str = typer.Option(None, "--labels", "-l",
+                               help="Label selector: k:v,k2:v2 (OR within key, AND across; 'k' = has key, 'k:_none' = lacks it)"),
+    q: str = typer.Option(None, "--query", "-q", help="Substring(s) on id/name/category, comma-separated"),
+):
+    from .spec import matches_labels, parse_label_selector
+
     _, _, tests, errors, _, _ = _ctx()
+    sel = parse_label_selector(labels)
+    terms = [s.strip().lower() for s in (q or "").split(",") if s.strip()]
     tbl = Table(box=box.SIMPLE, header_style="bold")
-    for col in ("id", "name", "category", "runner", "cases", "tags"):
+    for col in ("id", "name", "category", "runner", "cases", "labels", "tags"):
         tbl.add_column(col)
     for t in tests.values():
+        if not matches_labels(t.labels, sel):
+            continue
+        if terms and not any(term in f"{t.id} {t.name} {t.category}".lower() for term in terms):
+            continue
+        lbl = ",".join(f"{k}:{v}" for k, vs in t.labels.items() for v in vs)
         tbl.add_row(t.id, t.name, t.category, t.runner,
-                    str(len(t.cases)), ",".join(t.tags))
+                    str(len(t.cases)), lbl, ",".join(t.tags))
     console.print(tbl)
     for e in errors:
         err_console.print(f"[yellow]spec warning[/] {e}")
+
+
+@list_app.command("labels")
+def list_labels_cmd():
+    """Show the label vocabulary: keys, values, and test counts."""
+    _, _, tests, *_ = _ctx()
+    facets: dict[str, dict[str, int]] = {}
+    for t in tests.values():
+        for k, vals in t.labels.items():
+            for v in vals:
+                facets.setdefault(k, {})[v] = facets.setdefault(k, {}).get(v, 0) + 1
+    tbl = Table(box=box.SIMPLE, header_style="bold")
+    for col in ("key", "value", "tests"):
+        tbl.add_column(col)
+    for k in sorted(facets):
+        for v, n in sorted(facets[k].items()):
+            tbl.add_row(k, v, str(n))
+        n_none = sum(1 for t in tests.values() if k not in t.labels)
+        if n_none:
+            tbl.add_row(k, "[dim]_none[/]", str(n_none))
+    console.print(tbl)
 
 
 @list_app.command("models")

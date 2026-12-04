@@ -7,6 +7,10 @@ description: >-
   "braćmi").
 category: polish/grammar
 tags: [polish, grammar, gradient]
+labels:
+  origin: ai
+  domain: linguistics
+  lang: pl
 runner: ollama
 defaults:
   temperature: 0.0

@@ -6,6 +6,10 @@ description: >-
   Cases graded purely by format.
 category: english/instruction
 tags: [english, instruction-following, gradient]
+labels:
+  origin: ai
+  domain: instruction-following
+  lang: en
 runner: ollama
 defaults:
   temperature: 0.0

@@ -6,6 +6,10 @@ description: >
   measured. Deterministic answers, exact match.
 category: english/logic
 tags: [logic, novel-rules, anti-contamination]
+labels:
+  origin: ai
+  domain: logic
+  lang: en
 runner: ollama
 version: 1
 defaults:

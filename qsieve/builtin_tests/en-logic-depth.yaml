@@ -6,6 +6,10 @@ description: >-
   memorization.
 category: english/logic
 tags: [english, reasoning, anti-contamination, gradient]
+labels:
+  origin: ai
+  domain: logic
+  lang: en
 runner: ollama
 defaults:
   temperature: 0.0

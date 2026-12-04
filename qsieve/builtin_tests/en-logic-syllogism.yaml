@@ -6,6 +6,10 @@ description: >
   world-knowledge shortcuts. Answer format: valid / invalid.
 category: english/logic
 tags: [logic, syllogism]
+labels:
+  origin: ai
+  domain: logic
+  lang: en
 runner: ollama
 version: 1
 defaults:

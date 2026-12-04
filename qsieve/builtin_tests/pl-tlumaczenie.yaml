@@ -6,6 +6,10 @@ description: >
   człowiek w Review.
 category: polish/tlumaczenie
 tags: [polish, translation, human-review]
+labels:
+  origin: ai
+  domain: translation
+  lang: pl
 runner: ollama
 version: 1
 defaults:

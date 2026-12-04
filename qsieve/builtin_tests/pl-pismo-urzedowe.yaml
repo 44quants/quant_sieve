@@ -6,6 +6,10 @@ description: >
   merytoryczną ocenia człowiek w Review.
 category: polish/pisanie
 tags: [polish, formal-writing, human-review]
+labels:
+  origin: ai
+  domain: writing
+  lang: pl
 runner: ollama
 version: 1
 defaults:

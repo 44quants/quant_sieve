@@ -6,6 +6,10 @@ description: >
   faktów, reszta — ocena ludzka w kolejce Review.
 category: polish/streszczenie
 tags: [polish, summarization, human-review]
+labels:
+  origin: ai
+  domain: summarization
+  lang: pl
 runner: ollama
 version: 1
 defaults:

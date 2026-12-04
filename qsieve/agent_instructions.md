@@ -17,7 +17,13 @@ name: Human readable name
 description: What this test measures and why.
 category: logic             # REQUIRED. drives leaderboard grouping. Use a slash for
                             # grouping: polish/grammar, english/logic, agentic/coding
-tags: [english, reasoning]  # optional
+tags: [english, reasoning]  # optional, freeform
+labels:                     # REQUIRED-ish — the leaderboard filters on these.
+  origin: ai                #   ALWAYS include: ai (agent-authored) or human
+  domain: logic             #   capability area: logic, math, code, linguistics,
+                            #   knowledge, writing, translation, summarization,
+                            #   instruction-following, agentic — or invent your own
+  lang: en                  #   en | pl (omit for language-agnostic tests)
 version: 1                  # optional, default 1
 runner: ollama              # ollama (prompt→response) | opencode (agentic workspace)
 defaults:                   # optional — these are sane values
@@ -141,6 +147,27 @@ cases:
       kind: numeric
       expr: "n - 4"
 ```
+
+- `labels` values may be scalars or lists (`domain: [logic, math]`).
+  Keys/values must match `[a-z0-9._-]+`, lowercase.
+- Label conventions: `origin` (ai|human) is the provenance marker — agents MUST
+  set `origin: ai`. `domain` and `lang` are conventions, not enforced values.
+
+## Filtering the API (labels + name search)
+
+Tests and leaderboard results are filterable — same semantics everywhere:
+OR within a key, AND across keys. `key` alone = "has the key";
+`key:_none` = "lacks the key". `q` = comma-separated substrings on
+id/name/category (OR).
+
+- `GET /api/tests?labels=domain:linguistics,lang:pl` — tests matching
+- `GET /api/tests?labels=origin:ai&q=idiomy,zibble` — AI-authored, named …
+- `GET /api/leaderboard?labels=domain:logic` — scores restricted to those tests
+- `GET /api/labels` — the whole vocabulary: `{labels: {key: {value: count}}}`
+
+CLI equivalents: `qsieve list tests --labels domain:logic --q zibble`,
+`qsieve list labels`. The leaderboard UI encodes the same filters in the URL:
+`#/?labels=domain:linguistics,lang:pl&q=idiomy`.
 
 Now produce the test YAML. Aim for discriminating difficulty: easy enough that a
 good model can pass, specific enough that a weak model fails.

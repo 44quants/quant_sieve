@@ -81,6 +81,7 @@ class TestSpec:
     version: int
     category: str
     tags: list[str]
+    labels: dict[str, list[str]]
     runner: str
     defaults: dict[str, Any]
     cases: list[CaseSpec]
@@ -154,6 +155,69 @@ def _parse_grader(raw: Any, errors: list[str], where: str) -> GraderSpec | None:
     if kind == "manual" and not opts.get("rubric"):
         _err(errors, where, "manual grader requires 'rubric' text for the reviewer")
     return GraderSpec(kind=kind, options=opts, graders=subs)
+
+
+LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+NONE_LABEL = "_none"  # pseudo-value: matches tests lacking the key
+
+
+def _parse_labels(raw: Any, errors: list[str]) -> dict[str, list[str]]:
+    """labels: {key: value | [values]} → {key: [values]}, normalized lowercase."""
+    out: dict[str, list[str]] = {}
+    if raw is None:
+        return out
+    if not isinstance(raw, dict):
+        _err(errors, "labels", "must be a mapping of key -> value or list")
+        return out
+    for k, v in raw.items():
+        key = str(k).strip().lower()
+        if not LABEL_RE.match(key):
+            _err(errors, "labels", f"key '{k}' must match {LABEL_RE.pattern}")
+            continue
+        vals = v if isinstance(v, list) else [v]
+        seen: list[str] = []
+        for x in vals:
+            s = str(x).strip().lower()
+            if not s:
+                continue
+            if not LABEL_RE.match(s):
+                _err(errors, "labels", f"value '{x}' for '{key}' must match {LABEL_RE.pattern}")
+                continue
+            if s not in seen:
+                seen.append(s)
+        if seen:
+            out[key] = seen
+    return out
+
+
+def parse_label_selector(raw: str | None) -> dict[str, set[str]]:
+    """'origin:ai,domain:linguistics' → {origin: {ai}, domain: {linguistics}}.
+
+    Bare 'key' means "has this key" (any value); 'key:_none' means "lacks it".
+    """
+    sel: dict[str, set[str]] = {}
+    for term in (raw or "").split(","):
+        term = term.strip().lower()
+        if not term:
+            continue
+        key, _, val = term.partition(":")
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            continue
+        sel.setdefault(key, set()).add(val if val else "*")
+    return sel
+
+
+def matches_labels(labels: dict[str, list[str]], sel: dict[str, set[str]]) -> bool:
+    """AND across keys, OR within a key's values. '*' = key present."""
+    for key, vals in sel.items():
+        have = set(labels.get(key) or [])
+        ok = any(v == "*" and have or v == NONE_LABEL and not have or v in have
+                 for v in vals)
+        if not ok:
+            return False
+    return True
 
 
 def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
@@ -242,6 +306,7 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
         version=int(doc.get("version") or 1),
         category=str(doc.get("category") or "general"),
         tags=[str(t) for t in (doc.get("tags") or [])],
+        labels=_parse_labels(doc.get("labels"), errors),
         runner=runner,
         defaults=defaults,
         cases=cases,

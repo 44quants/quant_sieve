@@ -6,6 +6,10 @@ description: >
   is scored by a human reviewer in the Review queue.
 category: english/summarization
 tags: [summarization, human-review]
+labels:
+  origin: ai
+  domain: summarization
+  lang: en
 runner: ollama
 version: 1
 defaults:

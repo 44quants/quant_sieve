@@ -6,6 +6,10 @@ description: >
   expected value from the same parameters (numeric expr).
 category: english/math
 tags: [math, novel-rules, anti-contamination, seeded]
+labels:
+  origin: ai
+  domain: math
+  lang: en
 runner: ollama
 version: 1
 defaults:

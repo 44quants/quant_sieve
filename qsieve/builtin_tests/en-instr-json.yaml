@@ -5,6 +5,10 @@ description: >
   no commentary. Small models frequently break format — this measures it.
 category: english/instruction
 tags: [instruction-following, json]
+labels:
+  origin: ai
+  domain: instruction-following
+  lang: en
 runner: ollama
 version: 1
 defaults:

@@ -6,6 +6,10 @@ description: >
   człowiek.
 category: polish/redakcja
 tags: [polish, editing, register, human-review]
+labels:
+  origin: ai
+  domain: writing
+  lang: pl
 runner: ollama
 version: 1
 defaults:

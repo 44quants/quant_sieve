@@ -5,6 +5,10 @@ description: >
   Krótkie odpowiedzi, grading deterministyczny.
 category: polish/wiedza
 tags: [polish, knowledge, regional]
+labels:
+  origin: ai
+  domain: knowledge
+  lang: pl
 runner: ollama
 version: 1
 defaults:

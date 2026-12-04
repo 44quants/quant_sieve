@@ -6,6 +6,10 @@ description: >
   form oraz brak błędnych wariantów w odpowiedzi.
 category: polish/ortografia
 tags: [polish, spelling]
+labels:
+  origin: ai
+  domain: linguistics
+  lang: pl
 runner: ollama
 version: 1
 defaults:

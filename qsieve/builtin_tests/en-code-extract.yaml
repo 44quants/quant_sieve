@@ -8,6 +8,10 @@ description: >-
   workspace is a throwaway temp dir.)
 category: english/coding
 tags: [english, coding, gradient, verified]
+labels:
+  origin: ai
+  domain: code
+  lang: en
 runner: ollama
 defaults:
   temperature: 0.0

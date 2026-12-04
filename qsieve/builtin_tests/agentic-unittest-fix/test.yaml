@@ -8,6 +8,9 @@ description: >
   a fractional score.
 category: agentic/coding
 tags: [agentic, python, debugging]
+labels:
+  origin: ai
+  domain: agentic
 runner: opencode
 version: 1
 defaults:

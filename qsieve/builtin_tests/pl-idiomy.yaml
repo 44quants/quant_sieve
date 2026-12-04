@@ -5,6 +5,10 @@ description: >
   Grader regex sprawdza obecność kluczowych synonimów znaczenia.
 category: polish/idiomy
 tags: [polish, idioms, semantics]
+labels:
+  origin: ai
+  domain: linguistics
+  lang: pl
 runner: ollama
 version: 1
 defaults:

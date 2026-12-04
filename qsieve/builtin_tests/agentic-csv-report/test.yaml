@@ -6,6 +6,9 @@ description: >
   revenue. Verifier runs the script and checks the JSON fields.
 category: agentic/coding
 tags: [agentic, python, data]
+labels:
+  origin: ai
+  domain: agentic
 runner: opencode
 version: 1
 defaults:

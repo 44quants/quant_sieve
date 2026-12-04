@@ -132,6 +132,22 @@ td.num, th.num { text-align: right; font-family: var(--mono); white-space: nowra
 .chip.cat { color: var(--accent); border-color: rgba(94,234,212,0.3); }
 .chip.runner-opencode { color: var(--accent2); border-color: rgba(167,139,250,0.35); }
 .chip.runner-ollama { color: var(--blue); border-color: rgba(96,165,250,0.35); }
+a.chip { text-decoration: none; }
+a.chip:hover { border-color: var(--accent); }
+.label-chip { color: var(--gold, #facc15); border-color: rgba(250,204,21,0.3); }
+
+/* ---------- leaderboard filter bar ---------- */
+.filter-card { padding: 10px 12px; margin-bottom: 10px; }
+.lb-search { flex: 1; min-width: 220px; }
+.facet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.facet-row + .facet-row { margin-top: 8px; }
+.facet { display: inline-flex; align-items: center; gap: 4px; }
+.facet-key { font-family: var(--mono); font-size: 10.5px; color: var(--fg3, #8a90a5); margin-right: 2px; }
+button.chip { cursor: pointer; }
+button.chip:hover { border-color: var(--accent); }
+.facet-chip.on { background: var(--accent); color: #082019; border-color: var(--accent); font-weight: 600; }
+.facet-chip.none { opacity: 0.75; font-style: italic; }
+.facet-chip.none.on { opacity: 1; font-style: normal; }
 .status { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
 .status.scored, .status.completed { color: var(--green); }
 .status.needs_review { color: var(--yellow); }
