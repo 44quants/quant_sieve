@@ -47,14 +47,32 @@ function scoreCell(score, pending) {
   return el("span", { class: "scorebar" },
     el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
     el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
-    pending ? el("span", { class: "chip", title: `${pending} case(s) awaiting human review` }, `${pending}⧖`) : null);
+    pending ? el("span", { class: "chip", "data-tip": `${pending} case(s) awaiting human review` }, `${pending}⧖`) : null);
 }
 
 function toast(msg, kind = "ok") {
-  const t = el("div", { class: `notice ${kind}`, style: "position:fixed;bottom:20px;right:20px;z-index:99;max-width:380px" }, msg);
+  const t = el("div", { class: `notice ${kind}`, style: "position:fixed;bottom:44px;right:20px;z-index:99;max-width:380px" }, msg);
   document.body.append(t);
   setTimeout(() => t.remove(), 4000);
 }
+
+// ---- styled tooltips: elements with data-tip get a floating tip on hover
+const _tip = el("div", { id: "tip", class: "hidden" });
+document.body.append(_tip);
+let _tipFor = null;
+document.addEventListener("mouseover", e => {
+  const t = e.target.closest?.("[data-tip]");
+  if (t === _tipFor) return;
+  _tipFor = t;
+  if (!t) { _tip.classList.add("hidden"); return; }
+  _tip.textContent = t.dataset.tip;
+  _tip.classList.remove("hidden");
+  const r = t.getBoundingClientRect(), w = _tip.offsetWidth;
+  _tip.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + "px";
+  const above = r.top - _tip.offsetHeight - 7;
+  _tip.style.top = (above > 4 ? above : r.bottom + 7) + "px";
+});
+document.addEventListener("scroll", () => { _tipFor = null; _tip.classList.add("hidden"); }, true);
 
 // ---------------------------------------------------------------- modal
 function showModal(...content) {
@@ -381,7 +399,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
       [...facets[k].keys()].sort().forEach(v => {
         const on = filter.sel[k]?.has(v);
         const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
-          title: `${facets[k].get(v)} test(s)` }, v);
+          "data-tip": `${facets[k].get(v)} test(s) — click to filter` }, v);
         chip.onclick = () => toggle(k, v);
         group.append(chip);
       });
@@ -389,7 +407,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
       if (nNone) {
         const on = filter.sel[k]?.has("_none");
         const chip = el("button", { type: "button", class: "chip facet-chip none" + (on ? " on" : ""),
-          title: `${nNone} test(s) with no ${k}` }, "∅");
+          "data-tip": `${nNone} test(s) with no ${k} — click to filter` }, "∅");
         chip.onclick = () => toggle(k, "_none");
         group.append(chip);
       }
@@ -459,8 +477,8 @@ async function viewDashboard() {
   }
 
   // ---- orientation toggle + model picker
-  const oH = el("button", { type: "button", class: "chip facet-chip", title: "models as rows, tests as columns" }, "▤ horizontal");
-  const oV = el("button", { type: "button", class: "chip facet-chip", title: "tests as rows, models as columns — best for comparing a few models" }, "▥ vertical");
+  const oH = el("button", { type: "button", class: "chip facet-chip", "data-tip": "models as rows, tests as columns" }, "▤ horizontal");
+  const oV = el("button", { type: "button", class: "chip facet-chip", "data-tip": "tests as rows, models as columns — best for comparing a few models" }, "▥ vertical");
   const paintOrient = () => {
     oH.classList.toggle("on", lbFilter.orient === "h");
     oV.classList.toggle("on", lbFilter.orient === "v");
@@ -478,7 +496,7 @@ async function viewDashboard() {
     lb.models.forEach(m => {
       const on = sel.has(m.model);
       const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
-        title: m.model }, m.model);
+        "data-tip": m.model + " — click to filter" }, m.model);
       chip.onclick = () => {
         const s = new Set(lbFilter.models || lb.models.map(x => x.model));
         on ? s.delete(m.model) : s.add(m.model);
@@ -602,7 +620,8 @@ async function viewDashboard() {
     cols.forEach(c => {
       const arrowSpan = el("span", { class: "sort-arrow" });
       arrows[c.key] = arrowSpan;
-      const th = el("th", { class: (c.cls || "") + " sortable", title: c.title || "click to sort" },
+      const th = el("th", { class: (c.cls || "") + " sortable",
+        "data-tip": (c.title ? c.title + " · " : "") + "click to sort" },
         c.label, arrowSpan);
       th.onclick = () => {
         if (lbSort.key === c.key) lbSort.dir *= -1;
@@ -633,23 +652,23 @@ async function viewDashboard() {
         const { overall } = agg(m);
         const tr = el("tr", null,
           el("td", null, el("span", { class: "model-name" }, m.model),
-            m.perf?.timeouts ? el("span", { class: "chip", title: `${m.perf.timeouts} timed-out case(s)` }, ` ${m.perf.timeouts}⏱`) : null),
+            m.perf?.timeouts ? el("span", { class: "chip", "data-tip": `${m.perf.timeouts} timed-out case(s)` }, ` ${m.perf.timeouts}⏱`) : null),
           el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_ttft_s ?? "–"),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
-            const td = el("td", { class: "num lb-cell", title: "click for test details / rerun" });
+            const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
             if (cell) td.append(scoreCell(cell.score, cell.pending));
             else td.append(el("span", { class: "dim" }, "–"));
             td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
             return td;
           }),
-          el("td", { class: "num overall" },
+          el("td", { class: "num overall", "data-tip": "mean of category means over visible tests" },
             el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))));
         tr.style.cursor = "pointer";
-        tr.title = "click to spotlight this model in the vertical view";
+        tr.dataset.tip = "click to spotlight this model in the vertical view";
         tr.onclick = () => {
           lbFilter.models = new Set([m.model]);
           lbFilter.orient = "v";
@@ -674,7 +693,7 @@ async function viewDashboard() {
     const mkTh = (key, content, cls) => {
       const a = el("span", { class: "sort-arrow" });
       arrows[key] = a;
-      const th = el("th", { class: (cls || "") + " sortable", title: "click to sort test rows" },
+      const th = el("th", { class: (cls || "") + " sortable", "data-tip": "click to sort test rows" },
         content, a);
       th.onclick = () => {
         if (lbSort.key === key) lbSort.dir *= -1;
@@ -730,11 +749,11 @@ async function viewDashboard() {
         g.ids.slice().sort(tSort).forEach(tid => {
           const t = testsById.get(tid);
           tbody.append(el("tr", null,
-            el("td", { class: "mono", title: tid }, tid.replace(/^(en|pl|agentic)-/, ""),
+            el("td", { class: "mono", "data-tip": tid }, tid.replace(/^(en|pl|agentic)-/, ""),
                el("span", { class: "dim", style: "font-size:10px" }, t ? ` · ${t.n_cases}c` : "")),
             models.map(m => {
               const cell = m.tests[tid];
-              const td = el("td", { class: "num lb-cell", title: "click for test details / rerun" });
+              const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
               if (cell) td.append(scoreCell(cell.score, cell.pending));
               else td.append(el("span", { class: "dim" }, "–"));
               td.onclick = e => { e.stopPropagation(); cellModal(m, t, cell, lb.models); };
@@ -765,14 +784,6 @@ async function viewDashboard() {
   busListeners.add(onDone);
   routeCleanup = () => busListeners.delete(onDone);
 
-  const hint = (k, t) => el("span", { class: "hint" }, el("b", null, k), t);
-  app.append(el("div", { class: "hints" },
-    hint("0–100", "score range"),
-    hint("⧖", "awaiting human review"),
-    hint("x̄", "overall = mean of category means · visible tests"),
-    hint("header", "→ sort"), hint("row", "→ spotlight"), hint("chip", "→ filter"),
-    hint("cell", "→ details + rerun"),
-    hint("URL", "filters, models & layout live here — shareable")));
 }
 
 // ---------------------------------------------------------- tests list
@@ -823,7 +834,7 @@ async function viewTests() {
             el("span", { class: "chip runner-" + t.runner }, t.runner),
             el("span", { class: "chip" }, `${t.n_cases} cases`),
             Object.entries(t.labels || {}).flatMap(([k, vs]) => vs.map(v =>
-              el("span", { class: "chip label-chip", title: "click to filter by " + k + ":" + v,
+              el("span", { class: "chip label-chip", "data-tip": "click to filter by " + k + ":" + v,
                 onclick: e => {
                   e.stopPropagation();
                   const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
@@ -853,7 +864,7 @@ async function viewTestDetail(id) {
     s.user_test
       ? el("a", { class: "btn", href: "#/test/" + s.id + "/edit" }, "edit")
       : el("button", { class: "btn", disabled: true,
-                       title: "builtin test — can't be edited via UI; copy its YAML into '+ New test' (new id) to fork it" }, "edit"),
+                       "data-tip": "builtin test — can't be edited via UI; copy its YAML into '+ New test' (new id) to fork it" }, "edit"),
     s.user_test
       ? el("button", { class: "danger", type: "button", onclick: async () => {
           if (!confirm(`Delete test '${s.id}'? The YAML file will be removed.`)) return;
@@ -861,7 +872,7 @@ async function viewTestDetail(id) {
           catch (e) { toast(e.message, "err"); }
         } }, "delete")
       : el("button", { class: "danger", disabled: true, style: "opacity:.45",
-                       title: "builtin test — shipped with the package, can't be deleted via UI" }, "delete"),
+                       "data-tip": "builtin test — shipped with the package, can't be deleted via UI" }, "delete"),
     el("a", { class: "btn", href: "#/launch?tests=" + s.id }, "Run this test →")));
 
   app.append(el("div", { class: "card" },
@@ -872,9 +883,9 @@ async function viewTestDetail(id) {
       el("span", { class: "chip" }, `v${s.version}`),
       Object.entries(s.labels || {}).flatMap(([k, vs]) =>
         vs.map(v => el("a", { class: "chip label-chip", href: "#/?labels=" + encodeURIComponent(k + ":" + v),
-                            title: "filter leaderboard by this label" }, `${k}:${v}`))),
+                            "data-tip": "filter leaderboard by this label" }, `${k}:${v}`))),
       s.tags.map(x => el("span", { class: "chip" }, x)),
-      el("span", { class: "chip", title: s.path }, s.path.split("/").slice(-2).join("/")))));
+      el("span", { class: "chip", "data-tip": s.path }, s.path.split("/").slice(-2).join("/")))));
 
   app.append(el("h2", null, `cases (${t.cases.length})`));
   t.cases.forEach(c => {
@@ -988,7 +999,7 @@ function viewTestNew(editId) {
     el("div", { class: "field" }, el("label", null, "origin"), originSel),
     el("div", { class: "field" }, el("label", null, "runner"), runnerSel)));
   left.append(el("div", { class: "field" },
-    el("label", { title: "k8s-style key:value labels — leaderboard filters on these" }, "labels"),
+    el("label", { "data-tip": "k8s-style key:value labels — leaderboard filters on these" }, "labels"),
     labelsInp));
   [...Object.values(metaInputs).filter(x => x !== originSel), labelsInp]
     .forEach(i => i.addEventListener("input", sync));
@@ -1351,7 +1362,7 @@ async function viewLaunch() {
       const cb = el("input", { type: "checkbox" });
       cb.checked = preModels.includes(m.name) || was[m.name] || false;
       modelCbs[m.name] = cb;
-      const del = el("span", { class: "model-del", title: "delete model" }, "✕");
+      const del = el("span", { class: "model-del", "data-tip": "delete model" }, "✕");
       const warn = el("div", { class: "model-warn", style: "display:none" });
       const wrap = el("div", null,
         el("label", { class: "model-row" }, cb,
@@ -1423,7 +1434,7 @@ async function viewLaunch() {
         rows.slice(0, 80).forEach(row => {
           const full = name + ":" + row.tag;
           const m = [row.size, (row.ctx || "").replace(" context window", "")].filter(Boolean).join(" · ");
-          const b = el("button", { type: "button", class: "chip facet-chip", title: "select " + full },
+          const b = el("button", { type: "button", class: "chip facet-chip", "data-tip": "select " + full },
             row.tag, m ? el("span", { class: "dim", style: "margin-left:5px" }, m) : null);
           b.onclick = () => {
             selChip?.classList.remove("on");
@@ -1457,7 +1468,7 @@ async function viewLaunch() {
     tagsBox.innerHTML = "";
     if (!models?.length) { tagsBox.append(el("div", { class: "dim" }, "no models matched")); return; }
     models.forEach(m => {
-      const row = el("div", { class: "model-hit", title: "browse " + m.name + " tags" },
+      const row = el("div", { class: "model-hit", "data-tip": "browse " + m.name + " tags" },
         el("div", null,
           el("span", { class: "mono", style: "font-size:12px" }, m.name),
           el("span", { class: "dim", style: "font-size:10.5px;margin-left:8px" },
@@ -1508,7 +1519,7 @@ async function viewLaunch() {
              el("span", { class: "track", style: "width:60px" },
                 el("span", { class: "fill", style: `width:${st.pct ?? 0}%` }))];
         if (st.status === "done" || st.status === "error") {
-          const x = el("span", { class: "model-del", title: "dismiss" }, "✕");
+          const x = el("span", { class: "model-del", "data-tip": "dismiss" }, "✕");
           x.onclick = () => api.del("/api/models/pulls/" + encodeURIComponent(name))
             .then(refreshPulls).catch(() => {});
           tail.push(x);
@@ -1553,7 +1564,7 @@ async function viewLaunch() {
   const oCtx = el("input", { type: "number", placeholder: "test default" });
   const oTimeout = el("input", { type: "number", placeholder: "900" });
   const optField = (labelText, inp, tip) => el("div", { class: "field" },
-    el("label", { title: tip }, labelText), inp);
+    el("label", { "data-tip": tip }, labelText), inp);
   right.append(el("div", { class: "pick-group" },
     el("h4", null, "run options ", el("span", { class: "dim", style: "font-weight:400;font-size:10px" }, "blank = per-test defaults")),
     el("div", { class: "form-row" },
@@ -1627,7 +1638,7 @@ async function viewRuns() {
   tbl.append(el("thead", null, el("tr", null, cols.map(c => {
     const a = el("span", { class: "sort-arrow" });
     arrows[c.key] = a;
-    const th = el("th", { class: "sortable", title: "click to sort" }, c.label, a);
+    const th = el("th", { class: "sortable", "data-tip": "click to sort" }, c.label, a);
     th.onclick = () => {
       if (runsSort.key === c.key) runsSort.dir *= -1;
       else runsSort = { key: c.key, dir: c.key === "model" || c.key === "status" ? 1 : -1 };
