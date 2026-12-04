@@ -1893,7 +1893,8 @@ async function viewRunDetail(id) {
     if (!scored.length) { liveScore.textContent = ""; return; }
     const avg = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0) / scored.length;
     const done = cs.filter(c => c.status !== "pending" && c.status !== "running").length;
-    liveScore.textContent = `avg ${avg.toFixed(1)} · ${scored.length}/${done} scored`;
+    liveScore.textContent = `avg ${avg.toFixed(1)} · over ${scored.length} scored` +
+      (scored.length < done ? ` · ${done - scored.length} unjudged` : "");
     liveScore.className = "mono tps " + scoreClass(avg);
   }
   paintLiveScore(data.cases);
