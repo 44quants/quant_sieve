@@ -1891,10 +1891,11 @@ async function viewRunDetail(id) {
     const scored = cs.filter(c => c.status === "scored" &&
                                 (c.score_human ?? c.score_auto) != null);
     if (!scored.length) { liveScore.textContent = ""; return; }
-    const avg = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0) / scored.length;
-    const done = cs.filter(c => c.status !== "pending" && c.status !== "running").length;
-    const pct = done ? Math.round(scored.length / done * 100) : 0;
-    liveScore.textContent = `avg ${avg.toFixed(1)} · ${pct}% (${scored.length}/${done})`;
+    const sum = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0);
+    const avg = sum / scored.length;
+    // the bracket is the computation itself: points earned / points possible = avg%
+    const sumR = Math.round(sum * 10) / 10;
+    liveScore.textContent = `avg ${avg.toFixed(1)}% (${sumR}/${scored.length * 100})`;
     liveScore.className = "mono tps " + scoreClass(avg);
   }
   paintLiveScore(data.cases);
