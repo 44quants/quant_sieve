@@ -1499,7 +1499,7 @@ async function viewLaunch() {
         const row = pullRows[name] = pullRows[name] || el("div", { class: "pull-row" });
         row.innerHTML = "";
         const tail = st.status === "error"
-          ? [el("span", { class: "dim", style: "font-size:10.5px" }, "failed")]
+          ? []
           : [el("span", { class: "dim", style: "font-size:10.5px" }, st.status + (st.pct != null ? ` ${st.pct}%` : "")),
              el("span", { class: "track", style: "width:60px" },
                 el("span", { class: "fill", style: `width:${st.pct ?? 0}%` }))];
@@ -1535,8 +1535,9 @@ async function viewLaunch() {
     if (ev.type === "pull_progress") refreshPulls();
     if (ev.type === "pull_done") {
       refreshPulls();
+      tagsBox.querySelectorAll("button[disabled]").forEach(b => { b.disabled = false; });
       if (ev.ok) api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
-      else toast(`pull ${ev.model} failed: ${ev.error || "?"}`, "err");
+      else toast(`pull ${ev.model} failed`, "err");
     }
   };
   busListeners.add(onPull);

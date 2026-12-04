@@ -91,9 +91,11 @@ class AppState:
 
 
 def _clean_pull_err(e: Exception) -> str:
-    """Strip the daemon's '<op>: <code>:' prefix: 'pull model manifest: 412: X' -> 'X'."""
-    m = re.match(r"^[\w ./()-]+:\s*\d{3}:\s*(.+)$", str(e), re.S)
-    return (m.group(1) if m else str(e)).strip()
+    """'pull model manifest: 412: X\n\nY' -> 'X Y' — strip the op:code prefix,
+    collapse the daemon's scattered whitespace into one line."""
+    msg = re.sub(r"\s+", " ", str(e)).strip()
+    m = re.match(r"^[\w ./()-]+:\s*\d{3}:\s*(.+)$", msg)
+    return (m.group(1) if m else msg).strip()
 
 
 def _pull_worker(state: "AppState", name: str) -> None:
