@@ -650,17 +650,17 @@ async function viewDashboard() {
       { key: "params", label: "params", cls: "num hide-sm" },
       { key: "tps", label: "t/s", cls: "num hide-sm", title: "mean tokens/second (eval speed)" },
       { key: "ttft", label: "ttft s", cls: "num hide-sm", title: "mean time to first token, seconds" },
+      { key: "overall", label: "overall", cls: "num", title: "mean of category means over visible tests" },
       ...colTests.map(ct => {
         const t = tests.find(x => x.id === ct.id);
         const lab = Object.entries(t?.labels || {}).map(([k, vs]) => vs.map(v => `${k}:${v}`).join("|")).join(" ");
         return { key: ct.id, cls: "num", title: ct.id + (lab ? " · " + lab : ""),
                  label: ct.id.replace(/^(en|pl|agentic)-/, "") };
       }),
-      { key: "overall", label: "overall", cls: "num", title: "mean of category means over visible tests" },
     ];
 
     const tbl = el("table");
-    const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"));
+    const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"), el("th"));
     let lastCat = null, span = 0;
     colTests.forEach(ct => {
       if (ct.cat === lastCat) { span++; return; }
@@ -668,7 +668,6 @@ async function viewDashboard() {
       lastCat = ct.cat; span = 1;
     });
     if (lastCat !== null) catRow.append(el("th", { colspan: span }, lastCat));
-    catRow.append(el("th"));
 
     const headRow = el("tr");
     const arrows = {};
@@ -712,6 +711,8 @@ async function viewDashboard() {
           el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_ttft_s ?? "–"),
+          el("td", { class: "num overall", "data-tip": "mean of category means over visible tests" },
+            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
             const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
@@ -719,9 +720,7 @@ async function viewDashboard() {
             else td.append(el("span", { class: "dim" }, "–"));
             td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
             return td;
-          }),
-          el("td", { class: "num overall", "data-tip": "mean of category means over visible tests" },
-            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))));
+          }));
         tr.style.cursor = "pointer";
         tr.dataset.tip = "click to spotlight this model in the vertical view";
         tr.onclick = () => {
