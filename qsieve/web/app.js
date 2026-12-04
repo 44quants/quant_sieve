@@ -1899,6 +1899,11 @@ async function viewRunDetail(id) {
     liveScore.className = "mono tps " + scoreClass(avg);
   }
   paintLiveScore(data.cases);
+  const initRunning = data.cases.find(c => c.status === "running");
+  if (initRunning) {
+    liveCaseKey = `${initRunning.test_id}/${initRunning.case_id}`;
+    liveEl.textContent = `▶ ${liveCaseKey}`;
+  }
   function spinTick() { spinEl.textContent = SPIN[spinI++ % SPIN.length]; }
   function setSpin(on) {
     if (on && !spinTimer) spinTimer = setInterval(spinTick, 120);
@@ -2002,6 +2007,13 @@ async function viewRunDetail(id) {
       paintLiveScore(d.cases);
       const active = d.run.status === "running" || d.run.status === "queued";
       setSpin(active);
+      // derive the running case from the DB too — SSE missed case_start when
+      // the page opened mid-prefill, and deltas alone leave gaps
+      const running = d.cases.find(c => c.status === "running");
+      if (running) {
+        liveCaseKey = `${running.test_id}/${running.case_id}`;
+        liveEl.textContent = `▶ ${liveCaseKey}`;
+      }
       if (!active) liveEl.textContent = "";
       else if (d.run.status === "queued") liveEl.textContent = "queued — waiting for the GPU lock";
       refreshReviewBadge();
