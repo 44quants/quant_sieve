@@ -88,6 +88,7 @@ async function cellModal(m, t, cell) {
   const labChips = Object.entries(t?.labels || {}).flatMap(([k, vs]) =>
     vs.map(v => el("a", { class: "chip label-chip", href: "#/?labels=" + encodeURIComponent(k + ":" + v) }, `${k}:${v}`)));
 
+  const casesBox = el("div", { class: "modal-cases" });
   const body = el("div");
   card.innerHTML = "";
   card.append(
@@ -103,6 +104,7 @@ async function cellModal(m, t, cell) {
       t ? el("span", { class: "chip" }, `${t.n_cases} case(s)`) : null,
       labChips),
     scoreLine,
+    casesBox,
     cell?.run_id ? el("div", { style: "margin:8px 0" },
       el("a", { class: "btn", href: "#/run/" + cell.run_id },
          `latest run ${cell.run_at ? cell.run_at.slice(0, 16).replace("T", " ") : ""} →`)) : null,
@@ -129,6 +131,48 @@ async function cellModal(m, t, cell) {
       body.append(el("div", { class: "notice err", style: "margin-top:10px" }, e.message));
     }
   }
+
+  // ---- cases preview: spec prompts merged with this model's run results
+  casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "loading cases…"));
+  (async () => {
+    const [det, run] = await Promise.all([
+      t?.id ? api.get("/api/tests/" + encodeURIComponent(t.id)).catch(() => null) : null,
+      cell?.run_id ? api.get("/api/runs/" + cell.run_id).catch(() => null) : null,
+    ]);
+    const results = {};
+    (run?.cases || []).filter(c => c.test_id === t?.id).forEach(c => results[c.case_id] = c);
+    const specCases = det?.cases || [];
+    const ids = [...specCases.map(c => c.id),
+                 ...Object.keys(results).filter(id => !specCases.some(s => s.id === id))];
+    casesBox.innerHTML = "";
+    if (!ids.length) { casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "no case data")); return; }
+    casesBox.append(el("div", { class: "dim", style: "font-size:11px;margin:10px 0 4px" },
+      `cases — expand to see prompt + ${run ? "this model's response" : "expected grading"}`));
+    ids.forEach(cid => {
+      const sc = specCases.find(x => x.id === cid), r = results[cid];
+      const score = r ? (r.score_human ?? r.score_auto) : null;
+      const det2 = el("details", { class: "modal-case" });
+      det2.append(el("summary", null,
+        el("span", { class: "cid" }, cid),
+        r ? el("span", { class: "status " + r.status }, r.status) : null,
+        el("span", { class: "tail" },
+          score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
+          r?.tps ? el("span", { class: "dim mono" }, `${r.tps} t/s`) : null,
+          el("span", { class: "dim" }, "▾"))));
+      const gd = r ? JSON.parse(r.grader_detail_json || "{}") : {};
+      const prompt = r?.prompt_rendered || sc?.prompt || "";
+      det2.append(
+        prompt ? [el("label", null, "prompt"), el("pre", { class: "modal-pre" }, prompt)] : null,
+        r ? [el("label", null, `response — ${r.model || m.model}`),
+             el("pre", { class: "modal-pre" }, r.response || "(empty)")] : null,
+        r?.error ? el("div", { class: "s-bad mono", style: "font-size:11px" }, "error: " + r.error) : null,
+        !r && sc ? el("div", { class: "dim mono", style: "font-size:11px" }, `grader: ${sc.grader.kind}`) : null,
+        Object.keys(gd).length ? el("div", { class: "dim mono", style: "font-size:11px" },
+          Object.entries(gd).filter(([k]) => ["expected", "found", "pattern", "passed", "reason"].includes(k))
+            .map(([k, v]) => `${k}=${typeof v === "string" ? v.slice(0, 60) : v}`).join(" · ")) : null);
+      casesBox.append(det2);
+    });
+  })();
 }
 
 // ---------------------------------------------------------------- mini YAML emitter

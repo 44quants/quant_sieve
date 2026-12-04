@@ -163,6 +163,25 @@ button.chip:hover { border-color: var(--accent); }
 .modal-head button { flex-shrink: 0; }
 .lb-cell { cursor: pointer; }
 .lb-cell:hover { background: rgba(94,234,212,0.06); }
+
+/* modal cases preview */
+.modal-cases { margin-top: 10px; }
+.modal-case { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; }
+.modal-case summary {
+  display: flex; align-items: center; gap: 8px; padding: 5px 9px;
+  cursor: pointer; list-style: none; font-family: var(--mono); font-size: 11px;
+}
+.modal-case summary::-webkit-details-marker { display: none; }
+.modal-case summary .tail { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.modal-case[open] summary { border-bottom: 1px solid var(--line); }
+.modal-case .cid { color: var(--accent); font-size: 10.5px; }
+.modal-case label { display: block; font-size: 10px; color: var(--dim); margin: 6px 9px 2px; text-transform: uppercase; letter-spacing: 0.06em; }
+.modal-pre {
+  margin: 2px 9px 8px; padding: 6px 8px; background: var(--bg3); border-radius: 5px;
+  font-size: 11px; max-height: 160px; overflow-y: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font-family: var(--mono);
+}
+.modal-case > div:last-child { margin: 2px 9px 8px; }
 .status { font-family: var(--mono); font-size: 11.5px; white-space: nowrap; }
 .status.scored, .status.completed { color: var(--green); }
 .status.needs_review { color: var(--yellow); }
