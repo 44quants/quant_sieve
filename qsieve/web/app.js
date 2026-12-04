@@ -152,6 +152,10 @@ async function cellModal(m, t, cell) {
       const sc = specCases.find(x => x.id === cid), r = results[cid];
       const score = r ? (r.score_human ?? r.score_auto) : null;
       const det2 = el("details", { class: "modal-case" });
+      det2.addEventListener("toggle", () => {
+        if (det2.open) $$("details.modal-case[open]", casesBox)
+          .forEach(d => { if (d !== det2) d.open = false; });
+      });
       det2.append(el("summary", null,
         el("span", { class: "cid" }, cid),
         r ? el("span", { class: "status " + r.status }, r.status) : null,
