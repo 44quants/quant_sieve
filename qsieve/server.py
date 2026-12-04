@@ -427,10 +427,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         r.raise_for_status()
         html = r.text
         rows: dict[str, dict] = {}
-        for m in re.finditer(rf'/{re.escape(path)}:{_TAG_LINK}', html):
+        for m in re.finditer(rf'/{re.escape(path)}:{_TAG_LINK}', html, re.I):
             tag = m.group(1)
-            if tag in rows:
-                continue
+            if tag in rows or tag.lower() in ("null", "undefined", "none"):
+                continue   # registry pages sometimes render :null aliases
             seg = html[m.end():m.end() + 2000]
             meta = _TAG_META.search(seg)
             rows[tag] = {
