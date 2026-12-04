@@ -1865,7 +1865,11 @@ async function viewRunDetail(id) {
   liveEl.onclick = e => {
     e.preventDefault();
     const card = liveCaseKey && caseCards[liveCaseKey];
-    if (card) { card.classList.add("open"); card.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    if (card) {
+      for (const c of Object.values(caseCards)) c.classList.remove("open");
+      card.classList.add("open");
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   };
   const progLabel = el("span", null, `${r.n_done}/${r.n_cases} cases`);
   const liveScore = el("span", { class: "mono", style: "margin-left:auto" });
@@ -1892,7 +1896,7 @@ async function viewRunDetail(id) {
     statusEl,
     el("span", { class: "grow" }), abortBtn));
 
-  app.append(el("div", { class: "card" },
+  app.append(el("div", { class: "card run-prog" },
     el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
       el("span", { class: "chip" }, "quant: " + (meta.quantization_level || "?")),
       el("span", { class: "chip" }, "params: " + (meta.parameter_size || "?")),
@@ -1915,7 +1919,11 @@ async function viewRunDetail(id) {
       const respPre = el("pre", { class: "response-box" }, c.response || "");
       const body = el("div", { class: "case-body" });
       card = el("div", { class: "card case-card" });
-      const head = el("div", { class: "case-head", onclick: () => card.classList.toggle("open") });
+      const head = el("div", { class: "case-head", onclick: () => {
+        const willOpen = !card.classList.contains("open");
+        if (willOpen) for (const c of Object.values(caseCards)) c.classList.remove("open");
+        card.classList.toggle("open", willOpen);
+      } });
       card.append(head, body);
       card._head = head; card._body = body; card._resp = respPre;
       caseCards[c.test_id + "/" + c.case_id] = card;
