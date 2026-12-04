@@ -67,9 +67,10 @@ async function ollamaModels() {
   return _modelsCache;
 }
 
-async function cellModal(m, t, cell) {
+async function cellModal(m, t, cell, lbModels) {
   const { card, close } = showModal(el("div", { class: "loading" }, "loading…"));
   const models = await ollamaModels().catch(() => []);
+  let curModel = m.model;
 
   const modelSel = el("select", null,
     models.length ? models.map(name => el("option", { value: name, selected: name === m.model || null }, name))
@@ -77,19 +78,17 @@ async function cellModal(m, t, cell) {
   if (!models.includes(m.model) && models.length)
     modelSel.prepend(el("option", { value: m.model, selected: true }, m.model + " (not in ollama)"));
 
-  const scoreLine = cell
-    ? el("div", { class: "modal-score" },
-        el("span", { class: "score-num " + scoreClass(cell.score), style: "font-size:26px" },
-           fmtScore(cell.score)),
-        el("span", { class: "dim" },
-           ` · ${cell.n} case(s)` + (cell.pending ? ` · ${cell.pending}⧖ awaiting review` : "")))
-    : el("div", { class: "dim" }, "no completed run for this model × test yet");
+  const cellFor = name =>
+    cell && name === m.model ? cell : (lbModels?.find(x => x.model === name)?.tests[t?.id] ?? null);
 
   const labChips = Object.entries(t?.labels || {}).flatMap(([k, vs]) =>
     vs.map(v => el("a", { class: "chip label-chip", href: "#/?labels=" + encodeURIComponent(k + ":" + v) }, `${k}:${v}`)));
 
+  const scoreBox = el("div");
   const casesBox = el("div", { class: "modal-cases" });
+  const runLinkBox = el("div");
   const body = el("div");
+  const customLink = el("a", { class: "btn" }, "custom run →");
   card.innerHTML = "";
   card.append(
     el("div", { class: "modal-head" },
@@ -103,19 +102,19 @@ async function cellModal(m, t, cell) {
       t ? el("span", { class: "chip runner-" + t.runner }, t.runner) : null,
       t ? el("span", { class: "chip" }, `${t.n_cases} case(s)`) : null,
       labChips),
-    scoreLine,
+    scoreBox,
     casesBox,
-    cell?.run_id ? el("div", { style: "margin:8px 0" },
-      el("a", { class: "btn", href: "#/run/" + cell.run_id },
-         `latest run ${cell.run_at ? cell.run_at.slice(0, 16).replace("T", " ") : ""} →`)) : null,
+    runLinkBox,
     el("div", { class: "btn-row", style: "margin-top:14px;align-items:center" },
       el("span", { class: "dim", style: "font-size:12px" }, "rerun on"),
       modelSel,
       el("button", { class: "primary", type: "button", onclick: rerun }, "▶ rerun"),
-      el("a", { class: "btn",
-                href: `#/launch?tests=${encodeURIComponent(t?.id || "")}&models=${encodeURIComponent(m.model)}` },
-         "custom run →")),
+      customLink),
     body);
+
+  function setCustomLink(name) {
+    customLink.href = `#/launch?tests=${encodeURIComponent(t?.id || "")}&models=${encodeURIComponent(name)}`;
+  }
 
   async function rerun() {
     body.innerHTML = "";
@@ -132,22 +131,41 @@ async function cellModal(m, t, cell) {
     }
   }
 
-  // ---- cases preview: spec prompts merged with this model's run results
-  casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "loading cases…"));
-  (async () => {
+  // spec cases — fetched once, reused across model switches
+  const detP = t?.id ? api.get("/api/tests/" + encodeURIComponent(t.id)).catch(() => null) : Promise.resolve(null);
+
+  async function renderFor(name) {
+    curModel = name;
+    const c = cellFor(name);
+    setCustomLink(name);
+    scoreBox.innerHTML = "";
+    scoreBox.append(c
+      ? el("div", { class: "modal-score" },
+          el("span", { class: "score-num " + scoreClass(c.score), style: "font-size:26px" }, fmtScore(c.score)),
+          el("span", { class: "dim" },
+             ` · ${c.n} case(s)` + (c.pending ? ` · ${c.pending}⧖ awaiting review` : "")))
+      : el("div", { class: "dim" }, `no completed run for ${name} × this test yet`));
+    runLinkBox.innerHTML = "";
+    if (c?.run_id) runLinkBox.append(el("div", { style: "margin:8px 0" },
+      el("a", { class: "btn", href: "#/run/" + c.run_id },
+         `latest run ${c.run_at ? c.run_at.slice(0, 16).replace("T", " ") : ""} →`)));
+
+    casesBox.innerHTML = "";
+    casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "loading cases…"));
     const [det, run] = await Promise.all([
-      t?.id ? api.get("/api/tests/" + encodeURIComponent(t.id)).catch(() => null) : null,
-      cell?.run_id ? api.get("/api/runs/" + cell.run_id).catch(() => null) : null,
+      detP,
+      c?.run_id ? api.get("/api/runs/" + c.run_id).catch(() => null) : null,
     ]);
+    if (curModel !== name) return; // switched models while loading — drop stale paint
     const results = {};
-    (run?.cases || []).filter(c => c.test_id === t?.id).forEach(c => results[c.case_id] = c);
+    (run?.cases || []).filter(x => x.test_id === t?.id).forEach(x => results[x.case_id] = x);
     const specCases = det?.cases || [];
-    const ids = [...specCases.map(c => c.id),
+    const ids = [...specCases.map(c2 => c2.id),
                  ...Object.keys(results).filter(id => !specCases.some(s => s.id === id))];
     casesBox.innerHTML = "";
     if (!ids.length) { casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "no case data")); return; }
     casesBox.append(el("div", { class: "dim", style: "font-size:11px;margin:10px 0 4px" },
-      `cases — expand to see prompt + ${run ? "this model's response" : "expected grading"}`));
+      `cases — expand to see prompt + ${run ? "response" : "grading info"}`));
     ids.forEach(cid => {
       const sc = specCases.find(x => x.id === cid), r = results[cid];
       const score = r ? (r.score_human ?? r.score_auto) : null;
@@ -167,17 +185,20 @@ async function cellModal(m, t, cell) {
       const prompt = r?.prompt_rendered || sc?.prompt || "";
       det2.append(...[
         prompt ? [el("label", null, "prompt"), el("pre", { class: "modal-pre" }, prompt)] : null,
-        r ? [el("label", null, `response — ${m.model}`),
+        r ? [el("label", null, `response — ${name}`),
              el("pre", { class: "modal-pre" }, r.response || "(empty)")] : null,
-        r?.error ? el("div", { class: "s-bad mono", style: "font-size:11px" }, "error: " + r.error) : null,
+        r?.error ? el("div", { class: "s-bad mono", style: "font-size:11px;overflow-wrap:anywhere" }, "error: " + r.error) : null,
         !r && sc ? el("div", { class: "dim mono", style: "font-size:11px" }, `grader: ${sc.grader.kind}`) : null,
-        Object.keys(gd).length ? el("div", { class: "dim mono", style: "font-size:11px" },
+        Object.keys(gd).length ? el("div", { class: "dim mono", style: "font-size:11px;overflow-wrap:anywhere" },
           Object.entries(gd).filter(([k]) => ["expected", "found", "pattern", "passed", "reason"].includes(k))
-            .map(([k, v]) => `${k}=${typeof v === "string" ? v.slice(0, 60) : v}`).join(" · ")) : null,
+            .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")) : null,
       ].flat().filter(Boolean));
       casesBox.append(det2);
     });
-  })();
+  }
+
+  modelSel.addEventListener("change", () => renderFor(modelSel.value));
+  renderFor(m.model);
 }
 
 // ---------------------------------------------------------------- mini YAML emitter
@@ -546,7 +567,7 @@ async function viewDashboard() {
             const td = el("td", { class: "num lb-cell", title: "click for test details / rerun" });
             if (cell) td.append(scoreCell(cell.score, cell.pending));
             else td.append(el("span", { class: "dim" }, "–"));
-            td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell); };
+            td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
             return td;
           }),
           el("td", { class: "num overall" },
