@@ -570,7 +570,7 @@ async function viewDashboard() {
     placeholder: "filter tests by name — comma-separates several (e.g. idiomy,gauntlet)",
     onChange: action => {
       if (action === "clear") {
-        lbFilter = { q: "", sel: {}, models: null, orient: lbFilter.orient };
+        lbFilter.q = ""; lbFilter.sel = {}; lbFilter.models = null;
         paintModelChips();
       }
       applyFilter();
@@ -847,6 +847,7 @@ async function viewDashboard() {
 
 // ---------------------------------------------------------- tests list
 let testsFilter = { q: "", sel: {} };
+let launchFilter = { q: "", sel: {} };
 
 async function viewTests() {
   setActiveNav("tests");
@@ -863,7 +864,7 @@ async function viewTests() {
   const bar = testFilterBar({
     tests, filter: testsFilter,
     onChange: action => {
-      if (action === "clear") testsFilter = { q: "", sel: {} };
+      if (action === "clear") { testsFilter.q = ""; testsFilter.sel = {}; }
       applyFilter();
     },
   });
@@ -1375,15 +1376,20 @@ async function viewLaunch() {
   const grid = el("div", { class: "launch-grid" });
   const left = el("div"), right = el("div");
 
-  const selLinks = (cbs, extra) => el("span", { class: "sel-links" },
-    el("a", { href: "#", onclick: e => { e.preventDefault(); Object.values(cbs).forEach(c => c.checked = true); extra?.(); } }, "all"),
+  let visIds = new Set(tests.map(t => t.id)); // test ids surviving the filter
+  const selLinks = (cbs, extra, visOnly = false) => el("span", { class: "sel-links" },
+    el("a", { href: "#", onclick: e => { e.preventDefault();
+      Object.entries(cbs).forEach(([id, c]) => { if (!visOnly || visIds.has(id)) c.checked = true; });
+      extra?.(); } }, "all"),
     " · ",
-    el("a", { href: "#", onclick: e => { e.preventDefault(); Object.values(cbs).forEach(c => c.checked = false); extra?.(); } }, "none"));
+    el("a", { href: "#", onclick: e => { e.preventDefault();
+      Object.values(cbs).forEach(c => c.checked = false); extra?.(); } }, "none"));
 
-  // tests picker grouped by category
+  // tests picker grouped by category — same shared filter bar as Compare/Tests
   const byCat = {};
   tests.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
   const testCbs = {};
+  const groups = [];  // [{g, rows:[{id, el}]}] for filter repainting
   const ctxHint = el("span", { class: "dim", style: "font-size:11px" });
   const testsById = new Map(tests.map(t => [t.id, t]));
   function onTestPick() {
@@ -1391,20 +1397,43 @@ async function viewLaunch() {
     ctxHint.textContent = anyOpencode
       ? " · opencode tests default to 16384 — leave num_ctx blank to keep it"
       : "";
+    const nSel = Object.values(testCbs).filter(c => c.checked).length;
+    bar.countEl.textContent = `${visIds.size}/${tests.length} shown · ${nSel} selected`;
   }
+  function applyVis() {
+    visIds = new Set(tests.filter(t => testMatches(t, launchFilter.sel, launchFilter.q)).map(t => t.id));
+    groups.forEach(({ g, rows }) => {
+      let n = 0;
+      rows.forEach(r => { const on = visIds.has(r.id); r.el.style.display = on ? "" : "none"; if (on) n++; });
+      g.style.display = n ? "" : "none";
+    });
+    onTestPick();
+  }
+  const bar = testFilterBar({
+    tests, filter: launchFilter,
+    onChange: action => {
+      if (action === "clear") { launchFilter.q = ""; launchFilter.sel = {}; }
+      applyVis();
+    },
+  });
+  left.append(bar.root);
   for (const cat of Object.keys(byCat).sort()) {
     const catCbs = {};
+    const rows = [];
     const g = el("div", { class: "pick-group" },
-      el("h4", null, cat, " ", selLinks(catCbs, onTestPick)));
+      el("h4", null, cat, " ", selLinks(catCbs, onTestPick, true)));
     byCat[cat].forEach(t => {
       const cb = el("input", { type: "checkbox" });
       cb.checked = preTests.includes(t.id);
       cb.addEventListener("change", onTestPick);
       testCbs[t.id] = cb; catCbs[t.id] = cb;
-      g.append(el("label", { class: "checkline" }, cb,
+      const row = el("label", { class: "checkline" }, cb,
         el("span", null, `${t.name} `, el("span", { class: "dim mono" }, `${t.id} · ${t.n_cases}c`),
-           el("span", { class: "chip runner-" + t.runner, style: "margin-left:6px" }, t.runner))));
+           el("span", { class: "chip runner-" + t.runner, style: "margin-left:6px" }, t.runner)));
+      rows.push({ id: t.id, el: row });
+      g.append(row);
     });
+    groups.push({ g, rows });
     left.append(g);
   }
 
@@ -1656,10 +1685,10 @@ async function viewLaunch() {
   };
   right.append(launchBtn, msg);
   grid.append(el("div", null,
-              el("h2", { style: "margin-top:0" }, "tests ", selLinks(testCbs, onTestPick)), left),
+              el("h2", { style: "margin-top:0" }, "tests ", selLinks(testCbs, onTestPick, true)), left),
             el("div", null, el("h2", { style: "margin-top:0" }, "models"), right));
   app.append(grid);
-  onTestPick();
+  applyVis();
 }
 
 // ---------------------------------------------------------- runs list
