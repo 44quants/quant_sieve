@@ -50,6 +50,40 @@ function scoreCell(score, pending) {
     pending ? el("span", { class: "chip", "data-tip": `${pending} case(s) awaiting human review` }, `${pending}⧖`) : null);
 }
 
+// opencode --format json event stream → compact action log for review.
+// Text deltas are skipped (they're already shown as the response).
+function transcriptEl(jsonStr) {
+  let evs = [];
+  try { evs = JSON.parse(jsonStr || "[]"); } catch {}
+  if (!Array.isArray(evs)) return null;
+  const box = el("div", { class: "transcript" });
+  evs.slice(0, 300).forEach(ev => {
+    const part = ev.part || {};
+    const t = part.type || ev.type;
+    if (!t || t === "text" || t === "step-start" || t === "step-finish") return;
+    if (t === "tool" || t === "tool_use" || t === "tool-result" || t === "tool_call") {
+      const name = part.tool || part.name || "tool";
+      const st = part.state || {};
+      const call = st.title || JSON.stringify(st.input ?? part.input ?? {});
+      const out = typeof st.output === "string" ? st.output
+        : st.output != null ? JSON.stringify(st.output) : (st.error || "");
+      box.append(el("div", { class: "t-ev" },
+        el("span", { class: "t-badge" }, "⚙ " + name),
+        call && call !== "{}" ? " " + call.slice(0, 140) : null,
+        out ? el("div", { class: "t-out" }, out.slice(0, 300)) : null));
+      return;
+    }
+    if (t === "reasoning") {
+      box.append(el("div", { class: "t-ev t-think" }, "… " + (part.text || "").slice(0, 160)));
+      return;
+    }
+    box.append(el("div", { class: "t-ev" },
+      el("span", { class: "t-badge dim" }, String(t)),
+      " " + String(ev.text || "").slice(0, 160)));
+  });
+  return box.children.length ? box : null;
+}
+
 function toast(msg, kind = "ok") {
   const t = el("div", { class: `notice ${kind}`, style: "position:fixed;bottom:44px;right:20px;z-index:99;max-width:380px" }, msg);
   document.body.append(t);
@@ -228,8 +262,15 @@ async function cellModal(m, t, cell, lbModels) {
         r?.error ? el("div", { class: "s-bad mono", style: "font-size:11px;overflow-wrap:anywhere" }, "error: " + r.error) : null,
         !r && sc ? el("div", { class: "dim mono", style: "font-size:11px" }, `grader: ${sc.grader.kind}`) : null,
         Object.keys(gd).length ? el("div", { class: "dim mono", style: "font-size:11px;overflow-wrap:anywhere" },
-          Object.entries(gd).filter(([k]) => ["expected", "found", "pattern", "passed", "reason"].includes(k))
+          Object.entries(gd).filter(([k]) => ["expected", "found", "pattern", "passed", "reason", "score_source", "exit_code"].includes(k))
             .map(([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")) : null,
+        gd.stdout || gd.stderr
+          ? [el("label", null, "verify output"),
+             el("pre", { class: "modal-pre" }, [gd.stderr, gd.stdout].filter(Boolean).join("\n").trim())]
+          : null,
+        r?.transcript_json
+          ? [el("label", null, "agent transcript — what it actually did"), transcriptEl(r.transcript_json)].filter(Boolean)
+          : null,
       ].flat().filter(Boolean));
       casesBox.append(det2);
     });
@@ -1836,6 +1877,7 @@ async function viewReview() {
     const gd = JSON.parse(c.grader_detail_json || "{}");
     container.innerHTML = "";
 
+    const trEl = c.transcript_json ? transcriptEl(c.transcript_json) : null;
     const slider = el("input", { type: "range", min: 0, max: 100, value: c.score_human ?? 50 });
     const big = el("div", { class: "score-big" }, slider.value);
     const note = el("input", { placeholder: "note (optional)" });
@@ -1865,6 +1907,15 @@ async function viewReview() {
           el("span", { class: "chip runner-ollama" }, c.model),
           el("span", { class: "dim mono", style: "margin-left:auto" }, `${idx + 1} / ${queue.length}`))),
       grid,
+      trEl
+        ? el("div", { class: "card", style: "margin-top:14px" },
+            el("h2", { style: "margin-top:0" }, "agent transcript — what it actually did"), trEl)
+        : null,
+      gd.stdout || gd.stderr
+        ? el("div", { class: "card", style: "margin-top:14px" },
+            el("h2", { style: "margin-top:0" }, "verify output"),
+            el("pre", { class: "response-box" }, [gd.stderr, gd.stdout].filter(Boolean).join("\n").trim()))
+        : null,
       el("div", { class: "card rubric", style: "margin-top:14px" },
         el("h2", { style: "margin-top:0" }, "rubric"),
         el("pre", null, gd.rubric || "(no rubric provided)"),

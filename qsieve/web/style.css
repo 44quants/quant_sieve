@@ -70,6 +70,19 @@ nav a.active { color: var(--accent); background: var(--bg3); }
 /* ---------- layout (mobile base) ---------- */
 main { flex: 1; width: 100%; max-width: 1280px; margin: 0 auto; padding: 14px 10px 80px; }
 
+/* ---------- agent transcript ---------- */
+.transcript {
+  border: 1px solid var(--line); border-radius: 6px;
+  max-height: 300px; overflow: auto;
+  font-family: var(--mono); font-size: 10.5px;
+}
+.t-ev { padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.t-ev:last-child { border-bottom: 0; }
+.t-badge { color: var(--accent); font-weight: 600; }
+.t-badge.dim { color: var(--dim); font-weight: 400; }
+.t-out { color: var(--dim); white-space: pre-wrap; margin: 2px 0 0 16px; }
+.t-think { color: var(--dim); }
+
 /* ---------- blank states ---------- */
 .blank {
   display: flex; align-items: center; gap: 10px;
