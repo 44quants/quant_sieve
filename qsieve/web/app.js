@@ -1861,6 +1861,15 @@ async function viewRunDetail(id) {
   const spinEl = el("span", { class: "spin mono" }, "⠋");
   const liveEl = el("span", { class: "live-cur" });
   const progLabel = el("span", null, `${r.n_done}/${r.n_cases} cases`);
+  const liveScore = el("span", { class: "mono", style: "margin-left:auto" });
+  function paintLiveScore(cs) {
+    const scored = cs.filter(c => (c.score_human ?? c.score_auto) != null);
+    if (!scored.length) { liveScore.textContent = ""; return; }
+    const avg = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0) / scored.length;
+    liveScore.textContent = `avg ${avg.toFixed(1)} · ${scored.length} scored`;
+    liveScore.className = "mono " + scoreClass(avg);
+  }
+  paintLiveScore(data.cases);
   function spinTick() { spinEl.textContent = SPIN[spinI++ % SPIN.length]; }
   function setSpin(on) {
     if (on && !spinTimer) spinTimer = setInterval(spinTick, 120);
@@ -1886,7 +1895,7 @@ async function viewRunDetail(id) {
       el("span", { class: "chip" }, r.hardware || "")),
     el("div", { class: "progress-wrap" }, progress),
     el("div", { class: "dim mono", style: "display:flex;gap:8px;align-items:baseline" },
-      spinEl, progLabel, liveEl)));
+      spinEl, progLabel, liveEl, liveScore)));
 
   const caseCards = {};
   const listBox = el("div");
@@ -1955,6 +1964,7 @@ async function viewRunDetail(id) {
       statusEl.textContent = d.run.status;
       progress.style.width = (d.run.n_cases ? d.run.n_done / d.run.n_cases * 100 : 0) + "%";
       progLabel.textContent = `${d.run.n_done}/${d.run.n_cases} cases`;
+      paintLiveScore(d.cases);
       const active = d.run.status === "running" || d.run.status === "queued";
       setSpin(active);
       if (!active) liveEl.textContent = "";
