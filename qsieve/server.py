@@ -90,6 +90,12 @@ class AppState:
         self.runner.tests = self.tests
 
 
+def _clean_pull_err(e: Exception) -> str:
+    """Strip the daemon's '<op>: <code>:' prefix: 'pull model manifest: 412: X' -> 'X'."""
+    m = re.match(r"^[\w ./()-]+:\s*\d{3}:\s*(.+)$", str(e), re.S)
+    return (m.group(1) if m else str(e)).strip()
+
+
 def _pull_worker(state: "AppState", name: str) -> None:
     """Stream `ollama pull` progress through the daemon's /api/pull endpoint."""
     st = state.pulls[name]
@@ -98,7 +104,11 @@ def _pull_worker(state: "AppState", name: str) -> None:
         with httpx.Client(timeout=None) as cli:
             with cli.stream("POST", state.cfg.ollama_url + "/api/pull",
                             json={"name": name, "stream": True}) as r:
-                r.raise_for_status()
+                if r.status_code != 200:
+                    try:
+                        raise RuntimeError(json.loads(r.read())["error"])
+                    except (json.JSONDecodeError, KeyError, TypeError):
+                        raise RuntimeError(f"daemon returned HTTP {r.status_code}")
                 for line in r.iter_lines():
                     if not line.strip():
                         continue
@@ -121,8 +131,9 @@ def _pull_worker(state: "AppState", name: str) -> None:
         st.update(status="done", pct=100)
         state.bus.publish({"type": "pull_done", "model": name, "ok": True})
     except Exception as e:
-        st["status"] = f"error: {e}"
-        state.bus.publish({"type": "pull_done", "model": name, "ok": False, "error": str(e)})
+        st.update(status="error", error=_clean_pull_err(e))
+        state.bus.publish({"type": "pull_done", "model": name, "ok": False,
+                           "error": st["error"]})
 
 
 def _spec_summary(t: TestSpec) -> dict[str, Any]:
@@ -454,7 +465,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if not name:
             raise HTTPException(400, "model name required")
         cur = state.pulls.get(name)
-        if cur and cur["status"] not in ("done",) and not cur["status"].startswith("error"):
+        if cur and cur["status"] not in ("done", "error"):
             return {"ok": True, "already_pulling": True}
         state.pulls[name] = {"status": "starting", "pct": None}
         threading.Thread(target=_pull_worker, args=(state, name), daemon=True).start()
@@ -463,6 +474,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.get("/api/models/pulls")
     def list_pulls():
         return {"pulls": state.pulls}
+
+    @app.delete("/api/models/pulls/{name:path}")
+    def dismiss_pull(name: str):
+        st = state.pulls.get(name)
+        if not st:
+            raise HTTPException(404, f"no pull '{name}'")
+        if st.get("status") not in ("done", "error"):
+            raise HTTPException(409, "pull still in progress")
+        del state.pulls[name]
+        return {"ok": True}
 
     @app.delete("/api/models/{name:path}")
     def delete_model(name: str):

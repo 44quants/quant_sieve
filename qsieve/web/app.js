@@ -1498,12 +1498,22 @@ async function viewLaunch() {
       for (const [name, st] of Object.entries(pulls)) {
         const row = pullRows[name] = pullRows[name] || el("div", { class: "pull-row" });
         row.innerHTML = "";
+        const tail = st.status === "error"
+          ? [el("span", { class: "dim", style: "font-size:10.5px" }, "failed")]
+          : [el("span", { class: "dim", style: "font-size:10.5px" }, st.status + (st.pct != null ? ` ${st.pct}%` : "")),
+             el("span", { class: "track", style: "width:60px" },
+                el("span", { class: "fill", style: `width:${st.pct ?? 0}%` }))];
+        if (st.status === "done" || st.status === "error") {
+          const x = el("span", { class: "model-del", title: "dismiss" }, "✕");
+          x.onclick = () => api.del("/api/models/pulls/" + encodeURIComponent(name))
+            .then(refreshPulls).catch(() => {});
+          tail.push(x);
+        }
         row.append(
           el("span", { class: "mono", style: "font-size:11px" }, name),
-          el("span", { class: "tail" },
-            el("span", { class: "dim", style: "font-size:10.5px" }, st.status + (st.pct != null ? ` ${st.pct}%` : "")),
-            el("span", { class: "track", style: "width:60px" },
-               el("span", { class: "fill", style: `width:${st.pct ?? 0}%` }))));
+          el("span", { class: "tail" }, tail));
+        if (st.status === "error")
+          row.append(el("div", { class: "pull-err" }, st.error || "pull failed"));
         pullsBox.append(row);
       }
     }).catch(() => {});
