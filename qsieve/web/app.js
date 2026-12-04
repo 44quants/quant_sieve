@@ -1206,8 +1206,9 @@ async function viewLaunch() {
             selChip?.classList.remove("on");
             selChip = b; b.classList.add("on");
             dlBar.innerHTML = "";
-            const dl = el("button", { class: "primary", style: "padding:6px 14px" },
-              "⬇ pull " + full + (row.size ? " (" + row.size + ")" : ""));
+            const dl = el("button", { class: "primary", style: "padding:6px 14px" });
+            dl.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:4px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> ' +
+              "pull " + full + (row.size ? " (" + row.size + ")" : "");
             dl.onclick = async () => {
               dl.disabled = true;
               try { await api.post("/api/models/pull", { name: full }); refreshPulls(); }
@@ -1290,11 +1291,13 @@ async function viewLaunch() {
   }
   tagInp.addEventListener("keydown", e => { if (e.key === "Enter") findModels(); });
   const pullBox = el("details", { class: "pick-group pull-box" },
-    el("summary", null, "⬇ pull a model from the ollama registry"),
+    el("summary", null),
     el("div", { style: "margin-top:8px" },
       el("div", { class: "btn-row" }, tagInp,
         el("button", { type: "button", onclick: findModels }, "search")),
       tagsBox, pullMsg, pullsBox));
+  pullBox.querySelector("summary").innerHTML =
+    '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin:0 4px 0 10px"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg> pull a model from the ollama registry';
   right.append(pullBox);
   refreshPulls();
 

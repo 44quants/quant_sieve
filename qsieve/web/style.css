@@ -188,8 +188,8 @@ button.chip:hover { border-color: var(--accent); }
 .sel-links a { color: var(--dim); text-decoration: none; }
 .sel-links a:hover { color: var(--accent); }
 h2 .sel-links a { font-family: var(--mono); }
-.pull-box { margin-top: 10px; }
-.pull-box summary { cursor: pointer; color: var(--accent); font-size: 12px; font-family: var(--mono); }
+.pull-box { margin-top: 10px; padding: 10px 14px 12px; }
+.pull-box summary { cursor: pointer; color: var(--accent); font-size: 12px; font-family: var(--mono); padding: 4px 0 2px; }
 .tag-results { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
 .pull-row { display: flex; align-items: center; gap: 10px; padding: 4px 0; }
 .pull-row .tail { margin-left: auto; display: flex; align-items: center; gap: 8px; }
