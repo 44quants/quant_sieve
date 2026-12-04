@@ -62,6 +62,7 @@ class JudgeBody(BaseModel):
     model: str
     result_ids: list[int] | None = None
     run_id: str | None = None
+    for_model: str | None = None   # benchmarked model — judge only its pending cases
 
 
 class AppState:
@@ -206,7 +207,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 ],
                 "judge_pending": [
                     "GET /api/review — list needs_review cases (rubric+reference attached)",
-                    "POST /api/review/judge {model:'qwen4-256k:35b-a3b-q4_K_M'} — empty body fields = whole queue; or {result_ids:[..]} / {run_id:'..'}",
+                    "POST /api/review/judge {model:'qwen4-256k:35b-a3b-q4_K_M'} — empty body fields = whole queue; or scope: {result_ids:[..]} / {run_id:'..'} / {for_model:'<benchmarked model>'}",
                     "GET /api/review/judge — poll job {running,done,total,judged,errors}",
                     "verdicts land in score_human with note '[judge <model>] …' — humans can still override via POST /api/review",
                 ],
@@ -712,9 +713,15 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                      if c["status"] == "needs_review"]
         else:
             cases = state.db.review_queue()
+        if body.for_model:
+            def _case_model(c):
+                return (c.get("model")
+                        or (state.db.get_run(c["run_id"]) or {}).get("model"))
+            cases = [c for c in cases if _case_model(c) == body.for_model]
         if not cases:
             return {"ok": True, "job": {"running": False, "total": 0}}
         state.judge = {"running": True, "model": body.model,
+                       "for_model": body.for_model,
                        "total": len(cases), "done": 0, "judged": 0,
                        "errors": []}
         th = threading.Thread(target=_judge_worker,

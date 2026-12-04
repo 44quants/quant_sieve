@@ -1930,12 +1930,24 @@ async function viewReview() {
     el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " adjust · ",
     el("span", { class: "kbd" }, "Enter"), " save & next"));
 
-  // LLM-as-judge — a strong model scores the whole pending queue
+  // LLM-as-judge — a strong model scores pending cases (whole queue or one model's)
   const judgeSel = el("select", { style: "width:auto;min-width:220px" });
+  const scopeSel = el("select", { style: "width:auto;min-width:200px",
+    "data-tip": "scope — judge/review only pending cases of one benchmarked model" });
+  const byModel = {};
+  items.forEach(c => { byModel[c.model] = (byModel[c.model] || 0) + 1; });
+  scopeSel.append(el("option", { value: "" }, `all models (${items.length})`));
+  Object.keys(byModel).sort().forEach(m =>
+    scopeSel.append(el("option", { value: m }, `${m} (${byModel[m]})`)));
   const judgeProg = el("span", { class: "dim", style: "font-size:11px" });
   const judgeBtn = el("button", { type: "button", class: "primary",
-    "data-tip": "the selected model scores every pending case — verdicts land as [judge] notes; you can still override" },
+    "data-tip": "the selected model scores the pending cases in scope — verdicts land as [judge] notes; you can still override" },
     "judge all pending");
+  scopeSel.onchange = () => {
+    judgeBtn.textContent = scopeSel.value ? `judge pending for ${scopeSel.value}` : "judge all pending";
+    queue.length = 0; queue.push(...items.filter(c => !scopeSel.value || c.model === scopeSel.value));
+    show(0);
+  };
   api.get("/api/models").then(d => {
     (d.models || []).forEach(m => judgeSel.append(el("option", { value: m.name }, m.name)));
   }).catch(() => {});
@@ -1943,7 +1955,9 @@ async function viewReview() {
     if (!judgeSel.value) return toast("no model selected", "err");
     judgeBtn.disabled = true;
     try {
-      const r = await api.post("/api/review/judge", { model: judgeSel.value });
+      const body = { model: judgeSel.value };
+      if (scopeSel.value) body.for_model = scopeSel.value;
+      await api.post("/api/review/judge", body);
       judgeProg.textContent = "queued — judging waits for the GPU lock";
       const poll = setInterval(async () => {
         try {
@@ -1968,13 +1982,16 @@ async function viewReview() {
   agentBtn.onclick = async () => {
     if (!judgeSel.value) return toast("no model selected", "err");
     const m = judgeSel.value;
+    const scope = scopeSel.value;
+    const body = scope ? `{"model":"${m}","for_model":"${scope}"}` : `{"model":"${m}"}`;
+    const what = scope ? `pending review cases of model "${scope}"` : "all pending review cases";
     const text = [
-      `QuantSieve (${location.origin}): judge all pending review cases with model "${m}".`,
+      `QuantSieve (${location.origin}): judge ${what} with model "${m}".`,
       `Steps:`,
-      `1. POST ${location.origin}/api/review/judge with body {"model":"${m}"}`,
+      `1. POST ${location.origin}/api/review/judge with body ${body}`,
       `2. Poll GET ${location.origin}/api/review/judge until job.running is false`,
       `3. Report job.judged/job.total and any job.errors to me.`,
-      `Alternative CLI on this machine: qsieve judge -m '${m}'`,
+      `Alternative CLI on this machine: qsieve judge -m '${m}'${scope ? ` --for-model '${scope}'` : ""}`,
       `Full API guide: GET ${location.origin}/api/agent`,
     ].join("\n");
     try {
@@ -1986,8 +2003,10 @@ async function viewReview() {
   };
   app.append(el("div", { class: "card", style: "margin-bottom:14px;padding:10px 14px" },
     el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
-      el("span", { class: "dim", style: "font-size:12px" }, "or let a model judge:"),
-      judgeSel, judgeBtn, agentBtn, judgeProg)));
+      el("span", { class: "dim", style: "font-size:12px" }, "judge with"),
+      judgeSel,
+      el("span", { class: "dim", style: "font-size:12px" }, "· pending for"),
+      scopeSel, judgeBtn, agentBtn, judgeProg)));
 
   const queue = [...items];
   let idx = 0;

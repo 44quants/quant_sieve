@@ -50,8 +50,9 @@ prefixed `[judge <model>]`); a human can still override afterwards.
 ```bash
 # CLI
 uv run qsieve judge -m qwen4-256k:35b-a3b-q4_K_M            # whole queue
-uv run qsieve judge -m <model> -r <run_id>                # one run's pending
-uv run qsieve judge -m <model> --result 12 --result 13    # specific cases
+uv run qsieve judge -m <model> --for-model qwen3.8:27b      # one model's pending
+uv run qsieve judge -m <model> -r <run_id>                  # one run's pending
+uv run qsieve judge -m <model> --result 12 --result 13      # specific cases
 
 # API — background job, sequential
 curl -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'

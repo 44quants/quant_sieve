@@ -314,6 +314,7 @@ def judge(
     model: str = typer.Option(..., "--model", "-m", help="Ollama model used as judge"),
     run: Optional[str] = typer.Option(None, "--run", "-r", help="Judge only this run's pending cases"),
     result: list[int] = typer.Option(None, "--result", help="Judge specific case-result ids (repeatable)"),
+    for_model: Optional[str] = typer.Option(None, "--for-model", help="Judge only cases of this benchmarked model"),
 ):
     """LLM-as-judge: a strong model scores cases flagged needs_review."""
     from .engine.judge import judge_case
@@ -325,6 +326,10 @@ def judge(
         cases = [c for c in db.get_cases(run) if c["status"] == "needs_review"]
     else:
         cases = db.review_queue()
+    if for_model:
+        def _cm(c):
+            return c.get("model") or (db.get_run(c["run_id"]) or {}).get("model")
+        cases = [c for c in cases if _cm(c) == for_model]
     if not cases:
         console.print("[green]Nothing to judge[/] — review queue is empty")
         return
