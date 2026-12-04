@@ -154,6 +154,8 @@ async function checkOllama() {
 // ================================================================ VIEWS
 
 // ---------------------------------------------------------- dashboard
+let lbSort = { key: "overall", dir: -1 }; // persists across navigation
+
 async function viewDashboard() {
   setActiveNav("dash");
   app.innerHTML = "";
@@ -194,6 +196,32 @@ async function viewDashboard() {
     return { catAvg, overall };
   };
 
+  // sortable columns: key → value extractor for a model row
+  const paramSize = m => {
+    const ps = m.meta?.parameter_size || "";
+    const n = parseFloat(ps);
+    return isNaN(n) ? null : (/m$/i.test(ps) && !/b$/i.test(ps) ? n / 1000 : n);
+  };
+  const sortVal = (m, key) => {
+    if (key === "model") return m.model.toLowerCase();
+    if (key === "quant") return (m.meta?.quantization_level || "").toLowerCase();
+    if (key === "params") return paramSize(m);
+    if (key === "tps") return m.perf?.avg_tps ?? null;
+    if (key === "ttft") return m.perf?.avg_ttft_s ?? null;
+    if (key === "overall") return agg(m).overall;
+    return m.tests[key]?.score ?? null; // test columns
+  };
+  const cols = [
+    { key: "model", label: "model" },
+    { key: "quant", label: "quant", cls: "hide-sm" },
+    { key: "params", label: "params", cls: "num hide-sm" },
+    { key: "tps", label: "t/s", cls: "num hide-sm", title: "mean tokens/second (eval speed)" },
+    { key: "ttft", label: "ttft s", cls: "num hide-sm", title: "mean time to first token, seconds" },
+    ...colTests.map(ct => ({ key: ct.id, cls: "num", title: ct.id,
+                             label: ct.id.replace(/^(en|pl|agentic)-/, "") })),
+    { key: "overall", label: "overall", cls: "num" },
+  ];
+
   const tbl = el("table");
   const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"));
   let lastCat = null;
@@ -201,21 +229,40 @@ async function viewDashboard() {
     if (ct.cat !== lastCat) { catRow.append(el("th", { colspan: cats[ct.cat].length }, ct.cat)); lastCat = ct.cat; }
   });
   catRow.append(el("th"));
-  const headRow = el("tr", {},
-    el("th", null, "model"),
-    el("th", { class: "hide-sm" }, "quant"),
-    el("th", { class: "num hide-sm" }, "params"),
-    el("th", { class: "num hide-sm", title: "mean tokens/second (eval speed)" }, "t/s"),
-    el("th", { class: "num hide-sm", title: "mean time to first token, seconds" }, "ttft s"),
-    colTests.map(ct => el("th", { class: "num", title: ct.id }, ct.id.replace(/^(en|pl|agentic)-/, ""))),
-    el("th", { class: "num" }, "overall"));
+
+  const headRow = el("tr");
+  const arrows = {};
+  cols.forEach(c => {
+    const arrowSpan = el("span", { class: "sort-arrow" });
+    arrows[c.key] = arrowSpan;
+    const th = el("th", { class: (c.cls || "") + " sortable", title: c.title || "click to sort" },
+      c.label, arrowSpan);
+    th.onclick = () => {
+      if (lbSort.key === c.key) lbSort.dir *= -1;
+      else lbSort = { key: c.key, dir: (c.key === "model" || c.key === "quant" || c.key === "ttft") ? 1 : -1 };
+      paintArrows(); renderRows();
+    };
+    headRow.append(th);
+  });
   tbl.append(el("thead", null, catRow, headRow));
 
+  function paintArrows() {
+    for (const [k, s] of Object.entries(arrows)) {
+      s.textContent = lbSort.key === k ? (lbSort.dir < 0 ? " ▾" : " ▴") : "";
+    }
+  }
+
   const tbody = el("tbody");
-  lb.models
-    .slice()
-    .sort((a, b) => (agg(b).overall ?? -1) - (agg(a).overall ?? -1))
-    .forEach(m => {
+  function renderRows() {
+    tbody.innerHTML = "";
+    lb.models.slice().sort((a, b) => {
+      const av = sortVal(a, lbSort.key), bv = sortVal(b, lbSort.key);
+      if (av == null && bv == null) return a.model.localeCompare(b.model);
+      if (av == null) return 1;   // empty cells always sink to the bottom
+      if (bv == null) return -1;
+      const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
+      return lbSort.dir * d || a.model.localeCompare(b.model);
+    }).forEach(m => {
       const { overall } = agg(m);
       const tr = el("tr", null,
         el("td", null, el("span", { class: "model-name" }, m.model),
@@ -235,10 +282,13 @@ async function viewDashboard() {
       tr.onclick = () => location.hash = "#/compare?models=" + encodeURIComponent(m.model);
       tbody.append(tr);
     });
+  }
   tbl.append(tbody);
   app.append(el("div", { class: "card table-scroll" }, tbl));
+  paintArrows();
+  renderRows();
   app.append(el("p", { class: "dim", style: "margin-top:10px;font-size:12px" },
-    "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means. Click a row to compare. Scroll sideways for all tests."));
+    "Scores are 0–100. ⧖ = cases awaiting human review. Overall = mean of category means. Click a column header to sort, a row to compare. Scroll sideways for all tests."));
 }
 
 // ---------------------------------------------------------- tests list
