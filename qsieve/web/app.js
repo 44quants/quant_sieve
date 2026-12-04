@@ -354,6 +354,71 @@ function testMatches(t, sel, q) {
   return true;
 }
 
+// Reusable filter bar for test collections — name search + label facet chips.
+// filter: {q, sel} owned by the caller; onChange("clear"?) after any mutation.
+function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
+  const facets = {};
+  tests.forEach(t => {
+    for (const [k, vals] of Object.entries(t.labels || {}))
+      vals.forEach(v => {
+        const m = facets[k] = facets[k] || new Map();
+        m.set(v, (m.get(v) || 0) + 1);
+      });
+  });
+
+  const countEl = el("span", { class: "dim", style: "font-size:12px" });
+  const searchInp = el("input", {
+    placeholder: placeholder || "filter tests by name — comma-separates several",
+    value: filter.q, class: "lb-search",
+  });
+  const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
+  const chipsBox = el("div", { class: "facet-row" });
+
+  function paintChips() {
+    chipsBox.innerHTML = "";
+    Object.keys(facets).sort().forEach(k => {
+      const group = el("span", { class: "facet" }, el("span", { class: "facet-key" }, k + ":"));
+      [...facets[k].keys()].sort().forEach(v => {
+        const on = filter.sel[k]?.has(v);
+        const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
+          title: `${facets[k].get(v)} test(s)` }, v);
+        chip.onclick = () => toggle(k, v);
+        group.append(chip);
+      });
+      const nNone = tests.filter(t => !(t.labels || {})[k]).length;
+      if (nNone) {
+        const on = filter.sel[k]?.has("_none");
+        const chip = el("button", { type: "button", class: "chip facet-chip none" + (on ? " on" : ""),
+          title: `${nNone} test(s) with no ${k}` }, "∅");
+        chip.onclick = () => toggle(k, "_none");
+        group.append(chip);
+      }
+      chipsBox.append(group);
+    });
+  }
+
+  function toggle(k, v) {
+    const s = filter.sel[k] = filter.sel[k] || new Set();
+    s.has(v) ? s.delete(v) : s.add(v);
+    if (!s.size) delete filter.sel[k];
+    paintChips();
+    onChange();
+  }
+
+  clearBtn.onclick = () => { searchInp.value = ""; paintChips(); onChange("clear"); };
+  let timer = null;
+  searchInp.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { filter.q = searchInp.value; onChange(); }, 250);
+  });
+
+  const root = el("div", { class: "card filter-card" },
+    el("div", { class: "facet-row" }, [searchInp, clearBtn, countEl, ...rowKids]),
+    chipsBox);
+  paintChips();
+  return { root, paintChips, countEl, clearBtn };
+}
+
 async function viewDashboard() {
   setActiveNav("dash");
   app.innerHTML = "";
@@ -381,24 +446,6 @@ async function viewDashboard() {
     return;
   }
 
-  // ---- filter bar: name search + label facet chips
-  const facets = {};   // key -> Map(value -> count)
-  tests.forEach(t => {
-    for (const [k, vals] of Object.entries(t.labels || {}))
-      vals.forEach(v => {
-        const m = facets[k] = facets[k] || new Map();
-        m.set(v, (m.get(v) || 0) + 1);
-      });
-  });
-
-  const countEl = el("span", { class: "dim", style: "font-size:12px" });
-  const searchInp = el("input", {
-    placeholder: "filter tests by name — comma-separates several (e.g. idiomy,gauntlet)",
-    value: lbFilter.q, class: "lb-search",
-  });
-  const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
-  const chipsBox = el("div", { class: "facet-row" });
-
   function syncURL() {
     const p = new URLSearchParams();
     const lab = labelParamString(lbFilter.sel);
@@ -409,40 +456,6 @@ async function viewDashboard() {
     if (lbFilter.orient === "v") p.set("orient", "v");
     const h = "#/" + (p.toString() ? "?" + p.toString() : "");
     if (location.hash !== h) history.replaceState(null, "", h);
-  }
-
-  function paintChips() {
-    chipsBox.innerHTML = "";
-    const keys = Object.keys(facets).sort();
-    keys.forEach(k => {
-      const group = el("span", { class: "facet" }, el("span", { class: "facet-key" }, k + ":"));
-      [...facets[k].keys()].sort().forEach(v => {
-        const on = lbFilter.sel[k]?.has(v);
-        const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
-          title: `${facets[k].get(v)} test(s)` }, v);
-        chip.onclick = () => {
-          const s = lbFilter.sel[k] = lbFilter.sel[k] || new Set();
-          on ? s.delete(v) : s.add(v);
-          if (!s.size) delete lbFilter.sel[k];
-          paintChips(); applyFilter();
-        };
-        group.append(chip);
-      });
-      const nNone = tests.filter(t => !(t.labels || {})[k]).length;
-      if (nNone) {
-        const on = lbFilter.sel[k]?.has("_none");
-        const chip = el("button", { type: "button", class: "chip facet-chip none" + (on ? " on" : ""),
-          title: `${nNone} test(s) with no ${k}` }, "∅");
-        chip.onclick = () => {
-          const s = lbFilter.sel[k] = lbFilter.sel[k] || new Set();
-          on ? s.delete("_none") : s.add("_none");
-          if (!s.size) delete lbFilter.sel[k];
-          paintChips(); applyFilter();
-        };
-        group.append(chip);
-      }
-      chipsBox.append(group);
-    });
   }
 
   // ---- orientation toggle + model picker
@@ -481,20 +494,20 @@ async function viewDashboard() {
   }
   paintModelChips();
 
-  const filterCard = el("div", { class: "card filter-card" },
-    el("div", { class: "facet-row" }, searchInp, clearBtn, countEl,
-      el("span", { class: "grow" }), oH, oV),
-    chipsBox, modelBox);
-  app.append(filterCard);
-  clearBtn.onclick = () => {
-    lbFilter = { q: "", sel: {}, models: null, orient: lbFilter.orient };
-    searchInp.value = ""; paintChips(); paintModelChips(); applyFilter();
-  };
-  let searchTimer = null;
-  searchInp.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { lbFilter.q = searchInp.value; applyFilter(); }, 250);
+  const bar = testFilterBar({
+    tests, filter: lbFilter,
+    rowKids: [el("span", { class: "grow" }), oH, oV],
+    placeholder: "filter tests by name — comma-separates several (e.g. idiomy,gauntlet)",
+    onChange: action => {
+      if (action === "clear") {
+        lbFilter = { q: "", sel: {}, models: null, orient: lbFilter.orient };
+        paintModelChips();
+      }
+      applyFilter();
+    },
   });
+  bar.root.append(modelBox);
+  app.append(bar.root);
 
   // aggregate category + overall per model over *visible* tests only
   const visibleIds = new Set();
@@ -543,8 +556,8 @@ async function viewDashboard() {
     const nVis = colTests.length;
     const visModels = lbFilter.models === null
       ? lb.models : lb.models.filter(m => lbFilter.models.has(m.model));
-    countEl.textContent = `${nVis}/${tests.length} tests · ${visModels.length}/${lb.models.length} models`;
-    clearBtn.style.display = (nVis !== tests.length || lbFilter.q.trim() || Object.keys(lbFilter.sel).length || lbFilter.models !== null) ? "" : "none";
+    bar.countEl.textContent = `${nVis}/${tests.length} tests · ${visModels.length}/${lb.models.length} models`;
+    bar.clearBtn.style.display = (nVis !== tests.length || lbFilter.q.trim() || Object.keys(lbFilter.sel).length || lbFilter.models !== null) ? "" : "none";
     syncURL();
     tblBox.innerHTML = "";
     if (!visModels.length) {
@@ -742,7 +755,6 @@ async function viewDashboard() {
     paintBody();
   }
 
-  paintChips();
   applyFilter();
 
   // live refresh: when a queued/running benchmark finishes, repaint scores
@@ -773,62 +785,21 @@ async function viewTests() {
 
   errors?.forEach(e => app.append(el("div", { class: "notice warn mono" }, e)));
 
-  // ---- filter bar: name search + label facet chips (same semantics as Compare)
-  const facets = {};
-  tests.forEach(t => {
-    for (const [k, vals] of Object.entries(t.labels || {}))
-      vals.forEach(v => {
-        const m = facets[k] = facets[k] || new Map();
-        m.set(v, (m.get(v) || 0) + 1);
-      });
-  });
-
-  const countEl = el("span", { class: "dim", style: "font-size:12px" });
-  const searchInp = el("input", {
-    placeholder: "filter tests by name — comma-separates several",
-    value: testsFilter.q, class: "lb-search",
-  });
-  const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
-  const chipsBox = el("div", { class: "facet-row" });
   const gridBox = el("div");
-
-  function paintChips() {
-    chipsBox.innerHTML = "";
-    Object.keys(facets).sort().forEach(k => {
-      const group = el("span", { class: "facet" }, el("span", { class: "facet-key" }, k + ":"));
-      [...facets[k].keys()].sort().forEach(v => {
-        const on = testsFilter.sel[k]?.has(v);
-        const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
-          title: `${facets[k].get(v)} test(s)` }, v);
-        chip.onclick = () => {
-          const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
-          on ? s.delete(v) : s.add(v);
-          if (!s.size) delete testsFilter.sel[k];
-          paintChips(); applyFilter();
-        };
-        group.append(chip);
-      });
-      const nNone = tests.filter(t => !(t.labels || {})[k]).length;
-      if (nNone) {
-        const on = testsFilter.sel[k]?.has("_none");
-        const chip = el("button", { type: "button", class: "chip facet-chip none" + (on ? " on" : ""),
-          title: `${nNone} test(s) with no ${k}` }, "∅");
-        chip.onclick = () => {
-          const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
-          on ? s.delete("_none") : s.add("_none");
-          if (!s.size) delete testsFilter.sel[k];
-          paintChips(); applyFilter();
-        };
-        group.append(chip);
-      }
-      chipsBox.append(group);
-    });
-  }
+  const bar = testFilterBar({
+    tests, filter: testsFilter,
+    onChange: action => {
+      if (action === "clear") testsFilter = { q: "", sel: {} };
+      applyFilter();
+    },
+  });
+  app.append(bar.root);
+  app.append(gridBox);
 
   function applyFilter() {
     const vis = tests.filter(t => testMatches(t, testsFilter.sel, testsFilter.q));
-    countEl.textContent = `${vis.length}/${tests.length} tests`;
-    clearBtn.style.display = (vis.length !== tests.length) ? "" : "none";
+    bar.countEl.textContent = `${vis.length}/${tests.length} tests`;
+    bar.clearBtn.style.display = (vis.length !== tests.length) ? "" : "none";
     gridBox.innerHTML = "";
     if (!vis.length) {
       gridBox.append(el("div", { class: "card", style: "text-align:center;padding:30px" },
@@ -854,7 +825,7 @@ async function viewTests() {
                   const s = testsFilter.sel[k] = testsFilter.sel[k] || new Set();
                   s.has(v) ? s.delete(v) : s.add(v);
                   if (!s.size) delete testsFilter.sel[k];
-                  paintChips(); applyFilter();
+                  bar.paintChips(); applyFilter();
                 } }, `${k}:${v}`))),
             t.tags.map(tag => el("span", { class: "chip" }, tag))));
         card.onclick = () => location.hash = "#/test/" + t.id;
@@ -863,22 +834,6 @@ async function viewTests() {
       gridBox.append(grid);
     }
   }
-
-  clearBtn.onclick = () => {
-    testsFilter = { q: "", sel: {} };
-    searchInp.value = ""; paintChips(); applyFilter();
-  };
-  let searchTimer = null;
-  searchInp.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => { testsFilter.q = searchInp.value; applyFilter(); }, 250);
-  });
-
-  app.append(el("div", { class: "card filter-card" },
-    el("div", { class: "facet-row" }, searchInp, clearBtn, countEl),
-    chipsBox));
-  app.append(gridBox);
-  paintChips();
   applyFilter();
 }
 
