@@ -1859,7 +1859,14 @@ async function viewRunDetail(id) {
   const SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
   let spinI = 0, spinTimer = null;
   const spinEl = el("span", { class: "spin mono" }, "⠋");
-  const liveEl = el("span", { class: "live-cur" });
+  let liveCaseKey = null;
+  const liveEl = el("a", { class: "live-cur", href: "#",
+    "data-tip": "jump to the running case" });
+  liveEl.onclick = e => {
+    e.preventDefault();
+    const card = liveCaseKey && caseCards[liveCaseKey];
+    if (card) { card.classList.add("open"); card.scrollIntoView({ behavior: "smooth", block: "start" }); }
+  };
   const progLabel = el("span", null, `${r.n_done}/${r.n_cases} cases`);
   const liveScore = el("span", { class: "mono", style: "margin-left:auto" });
   function paintLiveScore(cs) {
@@ -1977,12 +1984,14 @@ async function viewRunDetail(id) {
   const listener = ev => {
     if (ev.run_id !== id) return;
     if (ev.type === "case_start") {
-      liveEl.textContent = `▶ ${ev.test_id}/${ev.case_id}`;
+      liveCaseKey = `${ev.test_id}/${ev.case_id}`;
+      liveEl.textContent = `▶ ${liveCaseKey}`;
       refreshRun();
     }
     else if (ev.type === "delta") {
       spinTick();   // frame per token chunk — the widget breathes with generation
-      liveEl.textContent = `▶ ${ev.test_id}/${ev.case_id}`;
+      liveCaseKey = `${ev.test_id}/${ev.case_id}`;
+      liveEl.textContent = `▶ ${liveCaseKey}`;
       const card = caseCards[ev.test_id + "/" + ev.case_id];
       if (card) { card._resp.textContent += ev.delta; card._resp.scrollTop = card._resp.scrollHeight; }
     }
