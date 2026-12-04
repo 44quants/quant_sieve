@@ -1930,6 +1930,43 @@ async function viewReview() {
     el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " adjust · ",
     el("span", { class: "kbd" }, "Enter"), " save & next"));
 
+  // LLM-as-judge — a strong model scores the whole pending queue
+  const judgeSel = el("select", { style: "width:auto;min-width:220px" });
+  const judgeProg = el("span", { class: "dim", style: "font-size:11px" });
+  const judgeBtn = el("button", { type: "button", class: "primary",
+    "data-tip": "the selected model scores every pending case — verdicts land as [judge] notes; you can still override" },
+    "judge all pending");
+  api.get("/api/models").then(d => {
+    (d.models || []).forEach(m => judgeSel.append(el("option", { value: m.name }, m.name)));
+  }).catch(() => {});
+  judgeBtn.onclick = async () => {
+    if (!judgeSel.value) return toast("no model selected", "err");
+    judgeBtn.disabled = true;
+    try {
+      const r = await api.post("/api/review/judge", { model: judgeSel.value });
+      judgeProg.textContent = "queued — judging waits for the GPU lock";
+      const poll = setInterval(async () => {
+        try {
+          const { job } = await api.get("/api/review/judge");
+          if (job.running) {
+            judgeProg.textContent = `judging ${job.done}/${job.total} with ${job.model}…`;
+            return;
+          }
+          clearInterval(poll);
+          if (job.judged != null) {
+            toast(`judge scored ${job.judged}/${job.total} case(s)` +
+                  (job.errors?.length ? ` — ${job.errors.length} failed` : ""));
+          }
+          viewReview();
+        } catch { clearInterval(poll); }
+      }, 1500);
+    } catch (err) { toast(err.message, "err"); judgeBtn.disabled = false; }
+  };
+  app.append(el("div", { class: "card", style: "margin-bottom:14px;padding:10px 14px" },
+    el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
+      el("span", { class: "dim", style: "font-size:12px" }, "or let a model judge:"),
+      judgeSel, judgeBtn, judgeProg)));
+
   const queue = [...items];
   let idx = 0;
 

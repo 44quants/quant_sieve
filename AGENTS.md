@@ -1,0 +1,92 @@
+# AGENTS.md — driving QuantSieve as an agent
+
+QuantSieve is a benchmark harness for small local LLMs (ollama chat runs +
+OpenCode agentic runs). You can drive it fully headless via REST API or CLI —
+no browser needed.
+
+## Quick orientation
+
+- **Server**: `uv run qsieve serve` → `http://127.0.0.1:8399`
+- **Machine-readable manifest**: `GET /api/agent` — endpoints, concepts,
+  workflows in one JSON doc. Start there.
+- **OpenAPI**: `/openapi.json`, interactive docs at `/docs`
+- **Test-authoring spec for agents**: `qsieve agent-prompt` (also
+  `qsieve/agent_instructions.md`) — write a YAML test, validate with
+  `qsieve validate <file>` or `POST /api/tests/validate`
+- **Data**: SQLite at `~/.local/share/quantsieve/qsieve.db` — use the API,
+  not direct writes.
+- **Config**: `~/.config/quantsieve/config.toml` (ollama_url, timeouts,
+  `max_concurrent_runs`)
+
+## Common tasks
+
+### Run a benchmark
+
+```bash
+# CLI — foreground, streams progress, one run per model
+uv run qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b
+
+# API — returns immediately; runs queue, one GPU job at a time
+curl -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
+curl :8399/api/runs/<run_id>          # poll until "active": false
+curl :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
+```
+
+### Inspect results
+
+```bash
+uv run qsieve leaderboard
+uv run qsieve results -r <run_id> [-v]     # per-case scores + responses
+curl :8399/api/leaderboard
+```
+
+### Judge cases needing review
+
+Cases a deterministic grader can't decide land in the review queue
+(`status: needs_review`). A strong model can score them — the verdict is
+written through the same override path as a human (`score_human`, note
+prefixed `[judge <model>]`); a human can still override afterwards.
+
+```bash
+# CLI
+uv run qsieve judge -m qwen4-256k:35b-a3b-q4_K_M            # whole queue
+uv run qsieve judge -m <model> -r <run_id>                # one run's pending
+uv run qsieve judge -m <model> --result 12 --result 13    # specific cases
+
+# API — background job, sequential
+curl -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
+curl :8399/api/review/judge            # poll {running,done,total,judged,errors}
+curl :8399/api/review                  # the queue (rubric+reference attached)
+curl -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"}'
+```
+
+### Manage models
+
+```bash
+curl :8399/api/models                  # + shared_with (weight-blob sharing)
+curl -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
+curl -X DELETE :8399/api/models/<name> # archives benchmark data (restorable)
+curl :8399/api/models/archived ; curl -X POST :8399/api/models/<name>/unarchive
+```
+
+## GPU etiquette — READ THIS
+
+- Runs and judge jobs serialize on a file lock: safe to fire off batches,
+  they queue one at a time (`status: queued` in `/api/runs`).
+- A run **evicts every other resident model** when it starts and owns the
+  GPUs alone — do not run interactive ollama sessions concurrently; it
+  both unloads them and pollutes the timings being measured.
+- Agentic tests run `opencode` headless in a temp workspace (deleted after
+  grading; transcript + verify output are stored per case).
+
+## Repo layout
+
+```
+qsieve/spec.py        YAML test schema + validation
+qsieve/engine/        runner (queue+lock), ollama client, graders, judge, opencode
+qsieve/db.py          SQLite: runs, case_results, review overrides, model_archive
+qsieve/server.py      FastAPI REST + SSE + static UI
+qsieve/cli.py         typer CLI (serve/run/judge/list/leaderboard/results/...)
+qsieve/web/           dependency-free vanilla JS UI
+tests are YAML in     qsieve/builtin_tests/ + ~/.local/share/quantsieve/tests/
+```

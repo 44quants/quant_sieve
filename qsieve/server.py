@@ -58,6 +58,12 @@ class PullBody(BaseModel):
     name: str
 
 
+class JudgeBody(BaseModel):
+    model: str
+    result_ids: list[int] | None = None
+    run_id: str | None = None
+
+
 class AppState:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -67,6 +73,7 @@ class AppState:
         self.runner = Runner(cfg, self.db, self.tests, self.bus)
         self.ollama = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
         self.pulls: dict[str, dict] = {}
+        self.judge: dict[str, Any] = {"running": False}
         self.sweep_dead_runs()
 
     def sweep_dead_runs(self) -> None:
@@ -169,6 +176,50 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "home": str(cfg.home),
             "version": "0.1.0",
             "test_errors": state.test_errors,
+        }
+
+    @app.get("/api/agent")
+    def agent_manifest():
+        """Self-describing manifest for autonomous agents — everything needed to
+        drive QuantSieve without reading source. See AGENTS.md in the repo for
+        the narrative version; /docs for the full OpenAPI UI."""
+        return {
+            "name": "QuantSieve",
+            "purpose": "Benchmark harness for small local LLMs (ollama + OpenCode agentic runs).",
+            "ui": "/",
+            "openapi": "/openapi.json",
+            "docs": "/docs",
+            "concepts": {
+                "test": "YAML spec of N cases; filter by ?labels=domain:code&lang=pl or ?q=term",
+                "run": "{tests × one model} job; cases execute sequentially; runs queue on a GPU lock (one at a time)",
+                "case_result": "prompt/response/metrics/grader score per case; statuses: pending|running|scored|needs_review|error|timeout",
+                "review": "needs_review cases wait for a score — human (POST /api/review) or LLM judge (POST /api/review/judge)",
+                "score_final": "COALESCE(score_human, score_auto) — any review verdict overrides the auto-grader",
+            },
+            "workflows": {
+                "run_benchmark": [
+                    "GET /api/tests?labels=domain:code — pick test ids",
+                    "GET /api/models — pick ollama models (shared_with shows weight-blob sharing)",
+                    "POST /api/launch {tests:[ids], models:[names], options:{seed,temperature,num_ctx}} → {run_ids}",
+                    "GET /api/runs/{id} — poll until active=false (or subscribe GET /api/events SSE)",
+                    "GET /api/leaderboard — aggregated scores",
+                ],
+                "judge_pending": [
+                    "GET /api/review — list needs_review cases (rubric+reference attached)",
+                    "POST /api/review/judge {model:'qwen4-256k:35b-a3b-q4_K_M'} — empty body fields = whole queue; or {result_ids:[..]} / {run_id:'..'}",
+                    "GET /api/review/judge — poll job {running,done,total,judged,errors}",
+                    "verdicts land in score_human with note '[judge <model>] …' — humans can still override via POST /api/review",
+                ],
+                "manual_score": ["POST /api/review {result_id, score:0-100, note}"],
+                "author_test": "qsieve agent-prompt prints the YAML authoring spec; validate via POST /api/tests/validate or `qsieve validate <file>`",
+            },
+            "gpu_etiquette": "Runs and judge jobs serialize on a flock — safe to launch batches, they queue. Do NOT use ollama interactively while a run is active: it evicts other resident models and concurrent load pollutes timings.",
+            "cli_equivalents": {
+                "run": "qsieve run -t <test-glob> -m <model>",
+                "judge": "qsieve judge -m <model> [--run <id>|--result <id>...]",
+                "results": "qsieve results -r <run_id>",
+                "leaderboard": "qsieve leaderboard",
+            },
         }
 
     # ------------------------------------------------------------ tests
@@ -587,20 +638,29 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ review
 
+    def _grading_ctx(it: dict) -> tuple[str, str, str]:
+        """rubric, reference, test_name for a case-results row — pulled from the
+        current test spec so the judge sees what the human reviewer sees."""
+        t = state.tests.get(it["test_id"])
+        if not t:
+            return "", "", it["test_id"]
+        for c in t.cases:
+            if c.id == it["case_id"]:
+                return (c.grader.options.get("rubric", ""),
+                        c.grader.options.get("reference", ""), t.name)
+        return "", "", t.name
+
     @app.get("/api/review")
     def review_queue():
         items = state.db.review_queue()
         # attach rubric/reference from the current test spec if present
         state.reload_tests()
         for it in items:
-            t = state.tests.get(it["test_id"])
-            if t:
-                for c in t.cases:
-                    if c.id == it["case_id"]:
-                        detail = json.loads(it.get("grader_detail_json") or "{}")
-                        detail.setdefault("rubric", c.grader.options.get("rubric", ""))
-                        detail.setdefault("reference", c.grader.options.get("reference", ""))
-                        it["grader_detail_json"] = json.dumps(detail)
+            rubric, reference, _ = _grading_ctx(it)
+            detail = json.loads(it.get("grader_detail_json") or "{}")
+            detail.setdefault("rubric", rubric)
+            detail.setdefault("reference", reference)
+            it["grader_detail_json"] = json.dumps(detail)
         return {"items": items}
 
     @app.post("/api/review")
@@ -609,6 +669,63 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(404, "case result not found")
         state.db.set_human_score(body.result_id, body.score, body.note)
         return {"ok": True}
+
+    # ---- LLM-as-judge: a strong model resolves needs_review cases
+
+    def _judge_worker(job: dict, cases: list[dict]) -> None:
+        from .engine.judge import judge_case
+        lock = RunLock(state.cfg.home / "run.lock")
+        # judging is GPU work — queue behind / hold the same lock as runs
+        lock.acquire_blocking({"via": "judge", "model": job["model"]})
+        try:
+            for it in cases:
+                rubric, reference, tname = _grading_ctx(it)
+                v = judge_case(state.ollama, job["model"], it,
+                               rubric=rubric, reference=reference,
+                               test_name=tname)
+                job["done"] += 1
+                if v.error or v.score is None:
+                    job["errors"].append(
+                        {"id": it["id"], "error": v.error or "no score"})
+                else:
+                    note = f"[judge {job['model']}] {v.rationale}"
+                    state.db.set_human_score(it["id"], v.score, note)
+                    job["judged"] += 1
+                state.bus.publish({"type": "judge_progress", **{
+                    "done": job["done"], "total": job["total"]}})
+        finally:
+            lock.release()
+            job["running"] = False
+            state.bus.publish({"type": "judge_done",
+                               "judged": job["judged"], "total": job["total"]})
+
+    @app.post("/api/review/judge")
+    def start_judge(body: JudgeBody):
+        if state.judge.get("running"):
+            raise HTTPException(409, "a judge job is already running")
+        state.reload_tests()
+        if body.result_ids:
+            cases = [c for rid in body.result_ids
+                     if (c := state.db.get_case(rid))]
+        elif body.run_id:
+            cases = [c for c in state.db.get_cases(body.run_id)
+                     if c["status"] == "needs_review"]
+        else:
+            cases = state.db.review_queue()
+        if not cases:
+            return {"ok": True, "job": {"running": False, "total": 0}}
+        state.judge = {"running": True, "model": body.model,
+                       "total": len(cases), "done": 0, "judged": 0,
+                       "errors": []}
+        th = threading.Thread(target=_judge_worker,
+                              args=(state.judge, cases), daemon=True)
+        th.start()
+        return {"ok": True, "job": {k: v for k, v in state.judge.items()
+                                    if k != "errors"}}
+
+    @app.get("/api/review/judge")
+    def judge_status():
+        return {"job": state.judge}
 
     # ------------------------------------------------------------ leaderboard
 

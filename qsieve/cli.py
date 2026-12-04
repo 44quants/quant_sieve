@@ -309,6 +309,61 @@ def results(run: str = typer.Option(..., "--run", "-r"), verbose: bool = typer.O
             console.print()
 
 
+@app.command()
+def judge(
+    model: str = typer.Option(..., "--model", "-m", help="Ollama model used as judge"),
+    run: Optional[str] = typer.Option(None, "--run", "-r", help="Judge only this run's pending cases"),
+    result: list[int] = typer.Option(None, "--result", help="Judge specific case-result ids (repeatable)"),
+):
+    """LLM-as-judge: a strong model scores cases flagged needs_review."""
+    from .engine.judge import judge_case
+
+    cfg, db, tests, errors, _, runner = _ctx()
+    if result:
+        cases = [c for rid in result if (c := db.get_case(rid))]
+    elif run:
+        cases = [c for c in db.get_cases(run) if c["status"] == "needs_review"]
+    else:
+        cases = db.review_queue()
+    if not cases:
+        console.print("[green]Nothing to judge[/] — review queue is empty")
+        return
+
+    lock = RunLock(cfg.home / "run.lock")
+    try:
+        lock.acquire({"model": model, "via": "judge-cli"})
+    except RunLockError as e:
+        err_console.print(f"[red]{e}[/] — judging needs the GPU too; wait or abort")
+        raise typer.Exit(1)
+    judged = failed = 0
+    try:
+        for i, it in enumerate(cases, 1):
+            t = tests.get(it["test_id"])
+            rubric = reference = tname = ""
+            if t:
+                tname = t.name
+                for c in t.cases:
+                    if c.id == it["case_id"]:
+                        rubric = c.grader.options.get("rubric", "")
+                        reference = c.grader.options.get("reference", "")
+            v = judge_case(runner.client, model, it, rubric=rubric,
+                           reference=reference, test_name=tname)
+            if v.error or v.score is None:
+                failed += 1
+                console.print(f"  [{i}/{len(cases)}] {it['test_id']}/{it['case_id']} "
+                              f"[red]judge failed:[/] {v.error or 'no score'}")
+            else:
+                judged += 1
+                db.set_human_score(it["id"], v.score,
+                                   f"[judge {model}] {v.rationale}")
+                console.print(f"  [{i}/{len(cases)}] {it['test_id']}/{it['case_id']} "
+                              f"→ [bold]{v.score:.0f}[/]  [dim]{v.rationale[:100]}[/]")
+    finally:
+        lock.release()
+    console.print(f"judged [bold]{judged}[/] of {len(cases)}"
+                  + (f" ([red]{failed} failed[/])" if failed else ""))
+
+
 # ------------------------------------------------------------------ validate
 
 @app.command()
