@@ -484,7 +484,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
     onChange();
   }
 
-  clearBtn.onclick = () => { searchInp.value = ""; paintChips(); onChange("clear"); };
+  clearBtn.onclick = () => { searchInp.value = ""; onChange("clear"); paintChips(); };
   let timer = null;
   searchInp.addEventListener("input", () => {
     clearTimeout(timer);
@@ -894,7 +894,7 @@ async function viewTests() {
   function applyFilter() {
     const vis = tests.filter(t => testMatches(t, testsFilter.sel, testsFilter.q));
     bar.countEl.textContent = `${vis.length}/${tests.length} tests`;
-    bar.clearBtn.style.display = (vis.length !== tests.length) ? "" : "none";
+    bar.clearBtn.style.display = (vis.length !== tests.length || testsFilter.q.trim() || Object.keys(testsFilter.sel).length) ? "" : "none";
     gridBox.innerHTML = "";
     if (!vis.length) {
       gridBox.append(el("div", { class: "card", style: "text-align:center;padding:30px" },
@@ -1422,6 +1422,7 @@ async function viewLaunch() {
       rows.forEach(r => { const on = visIds.has(r.id); r.el.style.display = on ? "" : "none"; if (on) n++; });
       g.style.display = n ? "" : "none";
     });
+    bar.clearBtn.style.display = (visIds.size !== tests.length || launchFilter.q.trim() || Object.keys(launchFilter.sel).length) ? "" : "none";
     onTestPick();
   }
   const bar = testFilterBar({
