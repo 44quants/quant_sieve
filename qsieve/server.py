@@ -419,10 +419,17 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     _BLOB_RE = re.compile(r"^FROM\s+\S*?/blobs/(sha256-\w+)", re.M)
 
+    _blobs_cache: dict = {"key": None, "val": {}}
+
     def _model_blobs(models):
         """model name -> set of blob digests backing it (from its Modelfile
         FROM lines). Alias/variant entries share the same weight blobs —
-        deleting one frees disk only when it's the last entry using them."""
+        deleting one frees disk only when it's the last entry using them.
+        Cached by the model-name set — one /api/show per model otherwise,
+        which is the slowest nav fetch while ollama is benchmarking."""
+        key = frozenset(m.get("name") for m in models)
+        if _blobs_cache["key"] == key:
+            return _blobs_cache["val"]
         out = {}
         for m in models:
             name = m.get("name")
@@ -435,6 +442,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             except httpx.HTTPError:
                 mf = ""
             out[name] = set(_BLOB_RE.findall(mf))
+        _blobs_cache.update(key=key, val=out)
         return out
 
     def _shared_with(blobs):

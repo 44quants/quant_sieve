@@ -24,19 +24,20 @@ async function _apiErr(r) {
   const j = await r.json().catch(() => null);
   return new Error(j?.detail || `HTTP ${r.status}`);
 }
+const _fetch = (p, init) => fetch(p, { signal: AbortSignal.timeout(20000), ...init });
 const api = {
-  async get(p) { const r = await fetch(p); if (!r.ok) throw await _apiErr(r); return r.json(); },
+  async get(p) { const r = await _fetch(p); if (!r.ok) throw await _apiErr(r); return r.json(); },
   async post(p, body) {
-    const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const r = await _fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
     if (!r.ok) throw await _apiErr(r);
     return r.json();
   },
   async put(p, body) {
-    const r = await fetch(p, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+    const r = await _fetch(p, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
     if (!r.ok) throw await _apiErr(r);
     return r.json();
   },
-  async del(p) { const r = await fetch(p, { method: "DELETE" }); if (!r.ok) throw await _apiErr(r); return r.json(); },
+  async del(p) { const r = await _fetch(p, { method: "DELETE" }); if (!r.ok) throw await _apiErr(r); return r.json(); },
 };
 
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -2263,16 +2264,36 @@ const routes = [
   }],
 ];
 
+let routeGen = 0;
 async function route() {
+  const gen = ++routeGen;
   if (routeCleanup) { try { routeCleanup(); } catch {} routeCleanup = null; }
   const h = location.hash || "#/";
   for (const [re, fn] of routes) {
     const m = h.match(re);
-    if (m) { await fn(m); refreshReviewBadge(); return; }
+    if (!m) continue;
+    try { await fn(m); }
+    catch (e) {
+      if (gen !== routeGen) return;         // superseded — newer nav owns the page
+      app.innerHTML = "";
+      app.append(el("div", { class: "notice err" },
+        `Couldn't load this view: ${e.message}`));
+      refreshReviewBadge();
+      return;
+    }
+    if (gen !== routeGen) return route();   // stale render — repaint for the current hash
+    refreshReviewBadge();
+    return;
   }
   viewDashboard();
 }
 
-window.addEventListener("hashchange", route);
+// reflect the click instantly — the view may still be fetching
+const NAV_OF = [["#/launch", "launch"], ["#/review", "review"],
+                ["#/test", "tests"], ["#/run", "runs"]];
+window.addEventListener("hashchange", () => {
+  setActiveNav((NAV_OF.find(([p]) => location.hash.startsWith(p)) || [0, "dash"])[1]);
+  route();
+});
 checkOllama();
 route();
