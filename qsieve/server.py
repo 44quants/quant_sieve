@@ -216,7 +216,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "or DELETE /api/models/<old name> — archives the orphaned history (works even though ollama 404s)",
                 ],
                 "judge_pending": [
-                    "GET /api/review — list needs_review cases (rubric+reference attached)",
+                    "GET /api/review — list needs_review cases from the latest run per model+test only (a re-run supersedes older pending; rubric+reference attached)",
                     "POST /api/review/judge {model:'qwen4-256k:35b-a3b-q4_K_M'} — empty body fields = whole queue; or scope: {result_ids:[..]} / {run_id:'..'} / {for_model:'<benchmarked model>'}",
                     "GET /api/review/judge — poll job {running,done,total,judged,errors}",
                     "verdicts land in score_human with note '[judge <model>] …' — humans can still override via POST /api/review",

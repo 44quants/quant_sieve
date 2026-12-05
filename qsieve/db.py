@@ -249,9 +249,21 @@ class DB:
         return dict(row) if row else None
 
     def review_queue(self, limit: int = 200) -> list[dict]:
+        # Latest run per (model, test) wins — a re-run supersedes pending cases
+        # from older passes, so reviewers never see stale data. Running runs
+        # count too: their needs_review cases appear live and hide the old
+        # pass immediately; queued/failed/aborted runs don't supersede.
         rows = self._q(
-            """SELECT c.*, r.model FROM case_results c
+            """WITH latest AS (
+                   SELECT c.test_id, r.model, MAX(r.created_at) AS latest_ts
+                   FROM case_results c JOIN runs r ON r.id = c.run_id
+                   WHERE r.status IN ('completed', 'running')
+                   GROUP BY c.test_id, r.model
+               )
+               SELECT c.*, r.model FROM case_results c
                JOIN runs r ON r.id = c.run_id
+               JOIN latest l ON l.test_id = c.test_id AND l.model = r.model
+                            AND l.latest_ts = r.created_at
                WHERE c.status = 'needs_review'
                  AND r.model NOT IN (SELECT model FROM model_archive)
                ORDER BY c.run_id DESC, c.id LIMIT ?""",
