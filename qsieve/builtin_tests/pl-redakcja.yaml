@@ -1,7 +1,7 @@
 id: pl-redakcja
 name: "Redakcja tekstu potocznego"
 description: >
-  Przeredagowanie tekstu w rejestrze potocznym na formalną polszczyznę.
+  Przeredagowanie tekstu w języku potocznym na formalną polszczyznę.
   Auto-grader sprawdza usunięcie kolokwializmów; jakość końcową ocenia
   człowiek.
 category: polish/redakcja
@@ -40,7 +40,7 @@ cases:
         - kind: manual
           rubric: |
             Oceń 0-100:
-            - 30: formalny rejestr, zero kolokwializmów
+            - 30: formalny język, zero kolokwializmów
             - 30: zachowana treść (podatek, 3 tygodnie oczekiwania,
               porównanie do innego urzędu, presja terminu)
             - 25: poprawna polszczyzna urzędowa
@@ -67,7 +67,7 @@ cases:
         - kind: manual
           rubric: |
             Oceń 0-100:
-            - 30: formalny rejestr
+            - 30: formalny język
             - 30: zachowane fakty (drukarka na II piętrze, niedawny serwis,
               brak działania, kolejki na parterze, raporty na piątek)
             - 25: poprawność językowa

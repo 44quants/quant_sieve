@@ -43,7 +43,7 @@ cases:
             - 25: kompletna struktura (miejscowość+data, wnioskodawca,
               adresat, treść, podpis)
             - 25: poprawna formuła wnioskowa i uzasadnienie
-            - 25: rejestr urzędowy — formalna polszczyzna, brak kolokwializmów
+            - 25: język urzędowy — formalna polszczyzna, brak kolokwializmów
             - 15: poprawność językowa (interpunkcja, fleksja)
             - 10: zwroty grzecznościowe na właściwych miejscach
           weight: 0.6
@@ -70,7 +70,7 @@ cases:
             Oceń 0-100:
             - 25: kompletna struktura pisma
             - 25: treść dopasowana do stanowiska bibliotekarza
-            - 25: formalny rejestr językowy
+            - 25: formalny język urzędowy
             - 15: poprawność językowa
             - 10: zwroty grzecznościowe
           weight: 0.6
