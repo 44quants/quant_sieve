@@ -453,6 +453,53 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
   const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
   const chipsBox = el("div", { class: "facet-row" });
 
+  // ---- autocomplete: completes the last comma-token with a test id
+  const sugBox = el("div", { class: "sug-box" });
+  const inpWrap = el("span", { class: "search-wrap" }, searchInp, sugBox);
+  let sugHits = [], sugIdx = -1;
+
+  function pickSug(t) {
+    const toks = searchInp.value.split(",");
+    toks[toks.length - 1] = t.id;
+    searchInp.value = toks.join(",") + ",";
+    filter.q = searchInp.value; onChange();
+    refreshSug(); searchInp.focus();
+  }
+  function refreshSug() {
+    const toks = searchInp.value.split(",");
+    const cur = toks[toks.length - 1].trim().toLowerCase();
+    sugIdx = -1;
+    if (!cur || document.activeElement !== searchInp) { sugBox.style.display = "none"; return; }
+    const chosen = new Set(toks.slice(0, -1).map(s => s.trim()));
+    sugHits = tests.filter(t => !chosen.has(t.id)
+      && (t.id.toLowerCase().includes(cur) || (t.name || "").toLowerCase().includes(cur))).slice(0, 8);
+    sugBox.innerHTML = "";
+    if (!sugHits.length) { sugBox.style.display = "none"; return; }
+    sugHits.forEach((t, i) => sugBox.append(
+      el("div", { class: "sug-item" + (i === sugIdx ? " on" : ""),
+        onmousedown: e => { e.preventDefault(); pickSug(t); } },
+        el("span", { class: "sid" }, t.id),
+        el("span", { class: "sname" }, t.name || ""),
+        el("span", { class: "sn" }, plural(t.n_cases, "case")))));
+    sugBox.style.display = "";
+  }
+  searchInp.addEventListener("keydown", e => {
+    if (sugBox.style.display === "none") return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      sugIdx = (sugIdx + (e.key === "ArrowDown" ? 1 : -1) + sugHits.length) % sugHits.length;
+      sugBox.querySelectorAll(".sug-item").forEach((it, i) => it.classList.toggle("on", i === sugIdx));
+    } else if (e.key === "Enter" && sugHits.length) {
+      e.preventDefault();
+      pickSug(sugHits[sugIdx >= 0 ? sugIdx : 0]);
+    } else if (e.key === "Escape") {
+      sugBox.style.display = "none";
+    }
+  });
+  searchInp.addEventListener("input", refreshSug);
+  searchInp.addEventListener("focus", refreshSug);
+  searchInp.addEventListener("blur", () => setTimeout(() => { sugBox.style.display = "none"; }, 150));
+
   function paintChips() {
     chipsBox.innerHTML = "";
     Object.keys(facets).sort().forEach(k => {
@@ -492,7 +539,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
   });
 
   const root = el("div", { class: "card filter-card" },
-    el("div", { class: "facet-row" }, [searchInp, clearBtn, countEl, ...rowKids]),
+    el("div", { class: "facet-row" }, [inpWrap, clearBtn, countEl, ...rowKids]),
     chipsBox);
   paintChips();
   return { root, paintChips, countEl, clearBtn };
