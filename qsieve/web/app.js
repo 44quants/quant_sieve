@@ -2196,8 +2196,11 @@ async function viewReview() {
   app.append(el("div", { class: "page-head" },
     el("h1", null, "Human review", el("span", { class: "sub" }, `${plural(items.length, "case")} waiting`))));
   if (!items.length) {
-    app.append(el("div", { class: "card", style: "text-align:center;padding:40px" },
-      el("p", { class: "dim" }, "Nothing to review — all deterministic graders agree. ◈")));
+    app.append(el("div", { class: "card empty-state" },
+      el("img", { class: "empty-mark", src: "/logo.svg", alt: "" }),
+      el("div", { class: "empty-title" }, "Queue clear"),
+      el("p", { class: "dim" },
+        "Every scored case carries a deterministic verdict — nothing needs human judgement.")));
     return;
   }
   app.append(el("p", { class: "dim", style: "font-size:12.5px" },
