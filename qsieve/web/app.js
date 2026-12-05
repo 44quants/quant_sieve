@@ -1409,13 +1409,8 @@ async function viewLaunch() {
   tests.forEach(t => (byCat[t.category] = byCat[t.category] || []).push(t));
   const testCbs = {};
   const groups = [];  // [{g, rows:[{id, el}]}] for filter repainting
-  const ctxHint = el("span", { class: "dim", style: "font-size:11px" });
   const testsById = new Map(tests.map(t => [t.id, t]));
   function onTestPick() {
-    const anyOpencode = Object.entries(testCbs).some(([id, c]) => c.checked && testsById.get(id)?.runner === "opencode");
-    ctxHint.textContent = anyOpencode
-      ? " · opencode tests default to 16384 — leave num_ctx blank to keep it"
-      : "";
     const nSel = Object.values(testCbs).filter(c => c.checked).length;
     bar.countEl.textContent = `${visIds.size}/${tests.length} shown · ${nSel} selected`;
   }
@@ -1748,21 +1743,8 @@ async function viewLaunch() {
   busListeners.add(onPull);
   routeCleanup = () => busListeners.delete(onPull);
 
-  // options — blank = use each test's own defaults (agentic ships 16384 ctx)
-  const oSeed = el("input", { type: "number", placeholder: "42" });
-  const oTemp = el("input", { type: "number", step: "0.1", placeholder: "0" });
-  const oCtx = el("input", { type: "number", placeholder: "test default" });
-  const oTimeout = el("input", { type: "number", placeholder: "900" });
-  const optField = (labelText, inp, tip) => el("div", { class: "field" },
-    el("label", { "data-tip": tip }, labelText), inp);
-  right.append(el("div", { class: "pick-group" },
-    el("h4", null, "run options ", el("span", { class: "dim", style: "font-weight:400;font-size:10px" }, "blank = per-test defaults")),
-    el("div", { class: "form-row" },
-      optField("seed", oSeed, "reproducibility — same seed = same sampled params + same model sampling"),
-      optField("temperature", oTemp, "0 = deterministic output. Keep 0 for benchmarks."),
-      optField("num_ctx", oCtx, "context window in tokens — how much prompt+history the model sees. Bigger = more VRAM + slower. Agentic (opencode) tests want ≥16384; they ship it as their default, so leave blank."),
-      optField("timeout s", oTimeout, "per-case wall-clock limit. Thinking models can need ≥600–900s.")),
-    el("div", { class: "dim", style: "font-size:11px" }, "tip: fill only what you want to override", ctxHint)));
+  // per-test YAML defaults always apply — no global override in the UI
+  // (the API still accepts options for agents: seed/temperature/num_ctx/timeout_s)
 
   const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" });
   launchBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg> Launch';
@@ -1772,13 +1754,8 @@ async function viewLaunch() {
     const selM = Object.entries(modelCbs).filter(([, c]) => c.checked).map(([k]) => k);
     if (!selT.length || !selM.length) { msg.innerHTML = ""; msg.append(el("div", { class: "notice warn" }, "Select at least one test and one model.")); return; }
     launchBtn.disabled = true;
-    const options = {};
-    if (oSeed.value !== "") options.seed = +oSeed.value;
-    if (oTemp.value !== "") options.temperature = +oTemp.value;
-    if (oCtx.value !== "") options.num_ctx = +oCtx.value;
-    if (oTimeout.value !== "") options.timeout_s = +oTimeout.value;
     try {
-      const r = await api.post("/api/launch", { tests: selT, models: selM, options });
+      const r = await api.post("/api/launch", { tests: selT, models: selM });
       location.hash = "#/run/" + r.run_ids[0];
     } catch (e) {
       msg.innerHTML = ""; msg.append(el("div", { class: "notice err" }, e.message));
