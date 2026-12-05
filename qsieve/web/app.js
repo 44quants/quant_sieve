@@ -481,7 +481,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
         el("span", { class: "sid" }, t.id),
         el("span", { class: "sname" }, t.name || ""),
         el("span", { class: "sn" }, plural(t.n_cases, "case")))));
-    sugBox.style.display = "";
+    sugBox.style.display = "block";
   }
   searchInp.addEventListener("keydown", e => {
     if (sugBox.style.display === "none") return;
