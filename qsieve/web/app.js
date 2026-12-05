@@ -20,6 +20,15 @@ function el(tag, attrs, ...kids) {
   return n;
 }
 
+// raw Node.append() stringifies null/undefined ("null" text nodes) and arrays —
+// use this for multi-arg appends with conditionals; same kid rules as el().
+function appx(n, ...kids) {
+  for (const k of kids.flat()) {
+    if (k === null || k === undefined || k === false) continue;
+    n.append(k);
+  }
+}
+
 async function _apiErr(r) {
   const j = await r.json().catch(() => null);
   return new Error(j?.detail || `HTTP ${r.status}`);
@@ -159,7 +168,7 @@ async function cellModal(m, t, cell, lbModels) {
   const body = el("div");
   const customLink = el("a", { class: "btn" }, "custom run →");
   card.innerHTML = "";
-  card.append(
+  appx(card,
     el("div", { class: "modal-head" },
       el("div", null,
         el("div", { style: "font-weight:600" }, t?.name || "(test)"),
@@ -1319,7 +1328,7 @@ function viewTestNew(editId) {
     gkind.addEventListener("change", () => { renderGraderFields(); sync(); });
     [cid, weight, paramsInp, promptTA, systemInp].forEach(i => i.addEventListener("input", sync));
 
-    box.append(
+    appx(box,
       el("div", { class: "field" }, el("label", null, "params"), paramsInp),
       el("div", { class: "field" }, el("label", null, "prompt"), promptTA),
       el("div", { class: "field" }, el("label", null, "system"), systemInp),
@@ -1914,7 +1923,7 @@ async function viewRuns() {
     if (!rr) return;
     const r = runs.find(x => x.id === rid);
     rr.prog.innerHTML = "";
-    rr.prog.append(
+    appx(rr.prog,
       el("span", { class: "mono dim" }, `${r ? r.n_done : "?"}/${r ? r.n_cases : "?"}`),
       s ? el("span", { class: "live-cur" }, ` ▶ ${s.cur} +${s.tok}tok`) : null);
   }
@@ -2308,7 +2317,7 @@ async function viewReview() {
       el("div", { class: "card" },
         el("h2", { style: "margin-top:0" }, `response — ${c.model}`),
         el("pre", { class: "response-box" }, c.response || "(no response)")));
-    container.append(
+    appx(container,
       el("div", { class: "card", style: "margin-bottom:14px" },
         el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
           el("span", { class: "chip cat" }, c.test_id),
@@ -2325,10 +2334,11 @@ async function viewReview() {
             el("h2", { style: "margin-top:0" }, "verify output"),
             el("pre", { class: "response-box" }, [gd.stderr, gd.stdout].filter(Boolean).join("\n").trim()))
         : null,
-      el("div", { class: "card rubric", style: "margin-top:14px" },
-        el("h2", { style: "margin-top:0" }, "rubric"),
-        el("pre", null, gd.rubric || "(no rubric provided)"),
-        gd.reference ? [el("h2", null, "reference answer"), el("pre", null, gd.reference)] : null),
+      gd.rubric || gd.reference
+        ? el("div", { class: "card rubric", style: "margin-top:14px" },
+            gd.rubric ? [el("h2", { style: "margin-top:0" }, "rubric"), el("pre", null, gd.rubric)] : null,
+            gd.reference ? [el("h2", null, "reference answer"), el("pre", null, gd.reference)] : null)
+        : null,
       el("div", { class: "card", style: "margin-top:14px" },
         el("div", { class: "slider-row" }, slider, big),
         el("div", { class: "review-btns" },

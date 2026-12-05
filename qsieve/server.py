@@ -722,8 +722,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             return "", "", it["test_id"]
         for c in t.cases:
             if c.id == it["case_id"]:
-                return (c.grader.options.get("rubric", ""),
-                        c.grader.options.get("reference", ""), t.name)
+                rubric = c.grader.options.get("rubric", "")
+                reference = c.grader.options.get("reference", "")
+                for g in c.grader.graders:
+                    rubric = rubric or g.options.get("rubric", "")
+                    reference = reference or g.options.get("reference", "")
+                return rubric, reference, t.name
         return "", "", t.name
 
     @app.get("/api/review")
@@ -734,8 +738,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         for it in items:
             rubric, reference, _ = _grading_ctx(it)
             detail = json.loads(it.get("grader_detail_json") or "{}")
-            detail.setdefault("rubric", rubric)
-            detail.setdefault("reference", reference)
+            detail["rubric"] = detail.get("rubric") or rubric
+            detail["reference"] = detail.get("reference") or reference
             it["grader_detail_json"] = json.dumps(detail)
         return {"items": items}
 
