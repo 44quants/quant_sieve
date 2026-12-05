@@ -30,7 +30,7 @@ cases:
     prompt: |
       Describe rain in EXACTLY 5 words. No greeting, no explanation —
       only the 5 words, no punctuation, words only.
-    grader: {kind: regex, pattern: "^[A-Za-z']+( +[A-Za-z']+){4}[.!?]?$", full: true}
+    grader: {kind: regex, pattern: "^(?:[^\\W\\d_]|')+( +(?:[^\\W\\d_]|')+){4}[.!?]?$", full: true}
 
   - id: no-letter-e
     weight: 1.5
@@ -44,7 +44,7 @@ cases:
     prompt: |
       Explain gravity in EXACTLY 7 words. No greeting, no explanation —
       only the 7 words, no punctuation, words only.
-    grader: {kind: regex, pattern: "^[A-Za-z']+( +[A-Za-z']+){6}[.!?]?$", full: true}
+    grader: {kind: regex, pattern: "^(?:[^\\W\\d_]|')+( +(?:[^\\W\\d_]|')+){6}[.!?]?$", full: true}
 
   - id: json-no-e
     weight: 2
@@ -76,5 +76,5 @@ cases:
       Output only the two lines, nothing else.
     grader:
       kind: regex
-      pattern: "^[A-Za-z']+( +[A-Za-z']+){3} +light\n[A-Za-z']+( +[A-Za-z']+){3} +bright\n?$"
+      pattern: "^(?:[^\\W\\d_]|')+( +(?:[^\\W\\d_]|')+){3} +light\n(?:[^\\W\\d_]|')+( +(?:[^\\W\\d_]|')+){3} +bright\n?$"
       full: true
