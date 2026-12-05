@@ -203,24 +203,30 @@ async function cellModal(m, t, cell, lbModels) {
   // spec cases — fetched once, reused across model switches
   const detP = t?.id ? api.get("/api/tests/" + encodeURIComponent(t.id)).catch(() => null) : Promise.resolve(null);
 
-  async function renderFor(name) {
-    curModel = name;
-    const c = cellFor(name);
-    setCustomLink(name);
+  function paintScore(c) {
     scoreBox.innerHTML = "";
     scoreBox.append(c
       ? el("div", { class: "modal-score" },
           el("span", { class: "score-num " + scoreClass(c.score), style: "font-size:26px" }, fmtScore(c.score)),
+          c?.n_human ? ovMark("some case scores overridden by human review / judge") : null,
           el("span", { class: "dim" },
              ` · ${plural(c.n, "case")}` + (c.pending ? ` · ${c.pending}⧖ awaiting review` : "")))
       : el("div", { class: "blank" },
           el("span", { class: "blank-glyph" }, "∅"),
           el("div", null,
             el("div", { class: "blank-title" }, "no data"),
-            el("div", { class: "dim" }, `${name} hasn't run this test — rerun below to fill this cell`))));
+            el("div", { class: "dim" }, `${curModel} hasn't run this test — rerun below to fill this cell`))));
+  }
+
+  let keepOpen = null;   // case whose details stay open across repaints (override save)
+  async function renderFor(name) {
+    curModel = name;
+    const c = cellFor(name);
+    setCustomLink(name);
+    paintScore(c);
     runLinkBox.innerHTML = "";
     if (c?.run_id) runLinkBox.append(el("div", { style: "margin:8px 0" },
-      el("a", { class: "btn", href: "#/run/" + c.run_id },
+      el("a", { class: "btn", href: "#/run/" + c.run_id + "?test=" + encodeURIComponent(t?.id || "") },
          `latest run ${c.run_at ? c.run_at.slice(0, 16).replace("T", " ") : ""} →`)));
 
     casesBox.innerHTML = "";
@@ -232,6 +238,17 @@ async function cellModal(m, t, cell, lbModels) {
     if (curModel !== name) return; // switched models while loading — drop stale paint
     const results = {};
     (run?.cases || []).filter(x => x.test_id === t?.id).forEach(x => results[x.case_id] = x);
+    // repaint the score box from the fresh run data — the leaderboard cell is
+    // a snapshot and a human override just saved would otherwise look lost
+    if (c && Object.keys(results).length) {
+      const vals = Object.values(results);
+      const scored = vals.filter(x => (x.score_human ?? x.score_auto) != null);
+      paintScore({ ...c,
+        score: scored.length ? scored.reduce((a, x) => a + (x.score_human ?? x.score_auto), 0) / scored.length : null,
+        n: vals.length,
+        pending: vals.filter(x => (x.score_human ?? x.score_auto) == null || x.status === "needs_review").length,
+        n_human: vals.filter(x => x.score_human != null).length });
+    }
     const specCases = det?.cases || [];
     const ids = [...specCases.map(c2 => c2.id),
                  ...Object.keys(results).filter(id => !specCases.some(s => s.id === id))];
@@ -249,6 +266,7 @@ async function cellModal(m, t, cell, lbModels) {
       const sc = specCases.find(x => x.id === cid), r = results[cid];
       const score = r ? (r.score_human ?? r.score_auto) : null;
       const det2 = el("details", { class: "modal-case" });
+      if (keepOpen === cid) { det2.open = true; keepOpen = null; }
       det2.addEventListener("toggle", () => {
         if (det2.open) $$("details.modal-case[open]", casesBox)
           .forEach(d => { if (d !== det2) d.open = false; });
@@ -281,6 +299,25 @@ async function cellModal(m, t, cell, lbModels) {
           ? [el("label", null, "agent transcript — what it actually did"), transcriptEl(r.transcript_json)].filter(Boolean)
           : null,
       ].flat().filter(Boolean));
+      if (r) {
+        // same human-override row as the run detail view — saves via /api/review
+        const scoreInp = el("input", { type: "number", min: 0, max: 100, value: r.score_human ?? "", placeholder: "0–100", style: "width:80px" });
+        const noteInp = el("input", { placeholder: "note (optional)", value: r.human_note || "", style: "width:180px" });
+        const saveBtn = el("button", null, "save human score");
+        saveBtn.onclick = async () => {
+          if (scoreInp.value === "") return;
+          try {
+            await api.post("/api/review", { result_id: r.id, score: +scoreInp.value, note: noteInp.value || null });
+            r.score_human = +scoreInp.value; r.human_note = noteInp.value || null; r.status = "scored";
+            toast("score saved");
+            keepOpen = cid;
+            renderFor(curModel);
+            refreshReviewBadge();
+          } catch (err) { toast(err.message, "err"); }
+        };
+        det2.append(el("div", { style: "display:flex;gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap" },
+          el("span", { class: "dim" }, "human override:"), scoreInp, noteInp, saveBtn));
+      }
       casesBox.append(det2);
     });
   }
@@ -1942,9 +1979,10 @@ async function viewRuns() {
 }
 
 // ---------------------------------------------------------- run detail (live)
-async function viewRunDetail(id) {
+async function viewRunDetail(id, query) {
   setActiveNav("runs");
   app.innerHTML = "";
+  const focusTest = new URLSearchParams(query || "").get("test");
   const data = await api.get("/api/runs/" + id);
   const r = data.run;
   const meta = JSON.parse(r.model_meta_json || "{}");
@@ -2083,6 +2121,16 @@ async function viewRunDetail(id) {
 
   let cases = data.cases;
   cases.forEach(renderCase);
+
+  // deep link: #/run/<id>?test=<test_id> — scroll to that test's first case
+  if (focusTest) {
+    const card = caseCards[Object.keys(caseCards).find(k => k.startsWith(focusTest + "/")) || ""];
+    if (card) {
+      for (const c of Object.values(caseCards)) c.classList.remove("open");
+      card.classList.add("open");
+      card.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
 
   function refreshRun() {
     api.get("/api/runs/" + id).then(d => {
@@ -2310,7 +2358,7 @@ const routes = [
   [/^#\/test\/([^/]+)$/, m => viewTestDetail(decodeURIComponent(m[1]))],
   [/^#\/launch/, viewLaunch],
   [/^#\/runs\/?$/, viewRuns],
-  [/^#\/run\/([a-f0-9]+)$/, m => viewRunDetail(m[1])],
+  [/^#\/run\/([a-f0-9]+)(?:\?(.*))?$/, m => viewRunDetail(m[1], m[2])],
   [/^#\/review\/?$/, viewReview],
   [/^#\/compare/, () => {   // legacy link -> merged Compare page (vertical)
     const p = new URLSearchParams(location.hash.split("?")[1] || "");
