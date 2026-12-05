@@ -222,7 +222,7 @@ def list_runs_cmd():
 @app.command()
 def models():
     """List Ollama models with size and quantization."""
-    cfg = get_config()
+    cfg, db, *_ = _ctx()
     client = OllamaClient(cfg.ollama_url)
     try:
         ms = client.list_models()
@@ -238,6 +238,36 @@ def models():
                     d.get("parameter_size", ""), d.get("quantization_level", ""),
                     d.get("family", ""))
     console.print(tbl)
+    live = {m.get("name") for m in ms}
+    missing = [r for r in db.models_with_results() if r["model"] not in live]
+    if missing:
+        console.print("[yellow]results without a live model (renamed or deleted in ollama):[/]")
+        for r in missing:
+            console.print(f"  {r['model']}  [dim]{r['n_runs']} runs, last {r['last_run'][:10]}[/]")
+        console.print("[dim]relink onto an existing tag: qsieve relink <old> <new>[/]")
+
+
+@app.command()
+def relink(
+    old: str = typer.Argument(..., help="model name that owns the results"),
+    new: str = typer.Argument(..., help="existing ollama tag to attach them to"),
+):
+    """Relink results after a model was renamed in ollama (history follows the tag)."""
+    cfg, db, *_ = _ctx()
+    client = OllamaClient(cfg.ollama_url)
+    try:
+        live = {m.get("name") for m in client.list_models()}
+    except Exception as e:
+        err_console.print(f"[red]Ollama unreachable at {cfg.ollama_url}[/]: {e}")
+        raise typer.Exit(1)
+    if new not in live:
+        err_console.print(f"[red]'{new}' is not a model in ollama[/] — relink only onto an existing tag")
+        raise typer.Exit(1)
+    n = db.relink_model(old, new)
+    if not n:
+        err_console.print(f"[red]no results under '{old}'[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]moved {n} run(s)[/] {old} → {new}")
 
 
 # ------------------------------------------------------------------ leaderboard

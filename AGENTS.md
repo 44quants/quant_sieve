@@ -64,10 +64,15 @@ curl -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"}'
 ### Manage models
 
 ```bash
-curl :8399/api/models                  # + shared_with (weight-blob sharing)
+curl :8399/api/models                  # + shared_with (blob sharing) + 'missing' (results
+                                       #   under names no longer in ollama — renamed/deleted)
 curl -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
-curl -X DELETE :8399/api/models/<name> # archives benchmark data (restorable)
+curl -X DELETE :8399/api/models/<name> # archives benchmark data (restorable); on a name
+                                       #   already gone from ollama it just archives
 curl :8399/api/models/archived ; curl -X POST :8399/api/models/<name>/unarchive
+curl -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<existing tag>"}'
+                                       # model renamed in ollama → move its history
+                                       # onto the new tag (CLI: qsieve relink old new)
 ```
 
 ## GPU etiquette — READ THIS

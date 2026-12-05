@@ -65,6 +65,11 @@ class JudgeBody(BaseModel):
     for_model: str | None = None   # benchmarked model — judge only its pending cases
 
 
+class RelinkBody(BaseModel):
+    old: str
+    new: str
+
+
 class AppState:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -200,10 +205,15 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "workflows": {
                 "run_benchmark": [
                     "GET /api/tests?labels=domain:code — pick test ids",
-                    "GET /api/models — pick ollama models (shared_with shows weight-blob sharing)",
+                    "GET /api/models — pick ollama models (shared_with shows weight-blob sharing; 'missing' lists names with results that are gone from ollama)",
                     "POST /api/launch {tests:[ids], models:[names], options:{seed,temperature,num_ctx}} → {run_ids}",
                     "GET /api/runs/{id} — poll until active=false (or subscribe GET /api/events SSE)",
                     "GET /api/leaderboard — aggregated scores",
+                ],
+                "model_renamed": [
+                    "A tag renamed/deleted in ollama leaves results under the old name — visible in GET /api/models 'missing'",
+                    "POST /api/models/relink {old:'<old name>', new:'<existing tag>'} — moves all runs onto the new tag",
+                    "or DELETE /api/models/<old name> — archives the orphaned history (works even though ollama 404s)",
                 ],
                 "judge_pending": [
                     "GET /api/review — list needs_review cases (rubric+reference attached)",
@@ -220,6 +230,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "judge": "qsieve judge -m <model> [--run <id>|--result <id>...]",
                 "results": "qsieve results -r <run_id>",
                 "leaderboard": "qsieve leaderboard",
+                "relink": "qsieve relink <old name> <existing tag>",
             },
         }
 
@@ -441,6 +452,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except Exception as e:
             raise HTTPException(502, f"ollama unreachable: {e}")
         shared = _shared_with(_model_blobs(models))
+        live = {m.get("name") for m in models}
+        missing = [
+            {"name": r["model"], "n_runs": r["n_runs"], "last_run": r["last_run"]}
+            for r in state.db.models_with_results()
+            if r["model"] not in live
+        ]
         return {
             "models": [
                 {
@@ -453,7 +470,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "shared_with": shared.get(m.get("name"), []),
                 }
                 for m in models
-            ]
+            ],
+            "missing": missing,
         }
 
     # ---- registry browse + pull
@@ -585,11 +603,37 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         except httpx.HTTPError as e:
             raise HTTPException(502, f"ollama daemon unreachable: {e}")
         if r.status_code == 404:
+            # Not in ollama — but if it has results (renamed/deleted upstream),
+            # the Delete action still means "hide this name's history".
+            if any(r_["model"] == name for r_ in state.db.models_with_results()):
+                state.db.archive_model(name)
+                return {"ok": True, "shared_with": [], "archived_only": True}
             raise HTTPException(404, f"model '{name}' not found")
         if r.status_code >= 400:
             raise HTTPException(r.status_code, f"ollama delete failed: {r.text[:200]}")
         state.db.archive_model(name)  # benchmark data hidden, not deleted
         return {"ok": True, "shared_with": shared}
+
+    @app.post("/api/models/relink")
+    def relink_model(body: RelinkBody):
+        """A model was renamed in ollama: point the old name's results at the
+        new tag so the history follows the weights."""
+        old, new = body.old.strip(), body.new.strip()
+        if not old or not new:
+            raise HTTPException(400, "old and new required")
+        if old == new:
+            raise HTTPException(400, "old and new are the same")
+        try:
+            live = {m.get("name") for m in state.ollama.list_models()}
+        except Exception as e:
+            raise HTTPException(502, f"ollama unreachable: {e}")
+        if new not in live:
+            raise HTTPException(400, f"'{new}' is not a model in ollama — "
+                                     "relink only onto an existing tag")
+        n = state.db.relink_model(old, new)
+        if not n:
+            raise HTTPException(404, f"no results under '{old}'")
+        return {"ok": True, "moved_runs": n}
 
     @app.get("/api/models/archived")
     def archived_models():

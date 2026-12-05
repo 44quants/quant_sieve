@@ -190,6 +190,25 @@ class DB:
         return [dict(r) for r in self._q(
             "SELECT model, archived_at FROM model_archive ORDER BY archived_at DESC")]
 
+    def models_with_results(self) -> list[dict]:
+        """Every non-archived model name that has runs — live or orphaned."""
+        rows = self._q(
+            """SELECT model, COUNT(*) AS n_runs, MAX(created_at) AS last_run
+               FROM runs
+               WHERE model NOT IN (SELECT model FROM model_archive)
+               GROUP BY model ORDER BY last_run DESC"""
+        )
+        return [dict(r) for r in rows]
+
+    def relink_model(self, old: str, new: str) -> int:
+        """Point old-name results at a new model name (model renamed in ollama).
+        Everything joins via run_id, so rewriting runs.model is enough.
+        Returns number of runs moved."""
+        n = self._x("UPDATE runs SET model = ? WHERE model = ?", (new, old))
+        if n:
+            self._x("DELETE FROM model_archive WHERE model = ?", (old,))
+        return n
+
     # ------------------------------------------------------------ cases
 
     def add_case(self, run_id: str, test_id: str, case_id: str) -> None:

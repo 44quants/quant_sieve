@@ -509,7 +509,13 @@ async function viewDashboard() {
       orient: hq.get("orient") === "v" ? "v" : "h" };
   }
 
-  const [lb, tdata] = await Promise.all([api.get("/api/leaderboard"), api.get("/api/tests")]);
+  const [lb, tdata, liveModels] = await Promise.all([
+    api.get("/api/leaderboard"), api.get("/api/tests"),
+    ollamaModels().catch(() => [])]);
+  // names with results but absent from ollama — renamed or deleted upstream
+  const gone = name => liveModels.length > 0 && !liveModels.includes(name);
+  const goneMark = () => el("span", { class: "gone-mark",
+    "data-tip": "not in ollama — renamed or deleted; relink or archive it on the Launch tab" }, "†");
   const tests = tdata.tests;
   const testsById = new Map(tests.map(t => [t.id, t]));
   const cats = {};
@@ -556,7 +562,7 @@ async function viewDashboard() {
     lb.models.forEach(m => {
       const on = sel.has(m.model);
       const chip = el("button", { type: "button", class: "chip facet-chip" + (on ? " on" : ""),
-        "data-tip": m.model + " — click to filter" }, m.model);
+        "data-tip": m.model + " — click to filter" }, m.model, gone(m.model) ? goneMark() : null);
       chip.onclick = () => {
         const s = new Set(lbFilter.models || lb.models.map(x => x.model));
         on ? s.delete(m.model) : s.add(m.model);
@@ -716,6 +722,7 @@ async function viewDashboard() {
         const { overall, anyHuman } = agg(m);
         const tr = el("tr", null,
           el("td", null, el("span", { class: "model-name" }, m.model),
+            gone(m.model) ? goneMark() : null,
             m.perf?.timeouts ? el("span", { class: "chip", "data-tip": `${plural(m.perf.timeouts, "timed-out case")}` }, ` ${m.perf.timeouts}⏱`) : null),
           el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
@@ -774,7 +781,7 @@ async function viewDashboard() {
     tbl.append(el("thead", null, el("tr", null,
       mkTh("test", "test"),
       models.map(m => mkTh(m.model, el("div", null,
-        el("span", null, m.model),
+        el("span", null, m.model, gone(m.model) ? goneMark() : null),
         el("div", { class: "dim", style: "font-size:9px;font-weight:400" },
           [m.meta?.quantization_level, m.meta?.parameter_size,
            m.perf?.avg_tps != null ? m.perf.avg_tps + " t/s" : null].filter(Boolean).join(" · "))), "num")))));
@@ -1379,7 +1386,7 @@ function viewTestNew(editId) {
 async function viewLaunch() {
   setActiveNav("launch");
   app.innerHTML = "";
-  const [{ tests }, { models }] = await Promise.all([api.get("/api/tests"), api.get("/api/models")]);
+  const [{ tests }, { models, missing }] = await Promise.all([api.get("/api/tests"), api.get("/api/models")]);
   const hq = new URLSearchParams(location.hash.split("?")[1] || "");
   const preTests = hq.get("tests")?.split(",") || [];
   const preModels = hq.get("models")?.split(",") || [];
@@ -1488,9 +1495,10 @@ async function viewLaunch() {
           yes.disabled = true;
           try {
             const r = await api.del("/api/models/" + encodeURIComponent(m.name));
-            if (r.shared_with?.length) toast("entry removed — weights kept on disk (shared by " + r.shared_with.join(", ") + ")");
+            if (r.archived_only) toast(m.name + " — not in ollama; results archived");
+            else if (r.shared_with?.length) toast("entry removed — weights kept on disk (shared by " + r.shared_with.join(", ") + ")");
             else toast(m.name + " deleted — weights freed from disk");
-            api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
+            api.get("/api/models").then(d => { paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
             paintArchived();
           } catch (err) { toast(err.message, "err"); yes.disabled = false; }
         };
@@ -1508,6 +1516,47 @@ async function viewLaunch() {
   }
   paintModels(models);
   right.append(mGroup);
+
+  // orphaned results — model renamed/deleted in ollama; relink or archive
+  const missBox = el("div");
+  function paintMissing(list) {
+    missBox.innerHTML = "";
+    missBox.className = list.length ? "pick-group" : "";
+    if (!list.length) return;
+    missBox.append(el("h4", null, "results without a model ",
+      el("span", { class: "dim", style: "font-weight:400;font-size:10px" },
+        "renamed or deleted in ollama — relink the history or archive it")));
+    list.forEach(x => {
+      const sel = el("select", null,
+        models.map(m => el("option", { value: m.name }, m.name)));
+      const relink = el("a", { href: "#", onclick: async e => {
+        e.preventDefault();
+        if (!sel.value) return;
+        try {
+          const r = await api.post("/api/models/relink", { old: x.name, new: sel.value });
+          toast(`relinked ${plural(r.moved_runs, "run")} ${x.name} → ${sel.value}`);
+          api.get("/api/models").then(d => { paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
+        } catch (err) { toast(err.message, "err"); }
+      } }, "relink →");
+      const arch = el("a", { href: "#", "data-tip": "hide this name's history everywhere (restorable)",
+        onclick: async e => {
+          e.preventDefault();
+          try {
+            await api.del("/api/models/" + encodeURIComponent(x.name));
+            toast(x.name + " — results archived");
+            paintMissing((await api.get("/api/models")).missing || []);
+            paintArchived();
+          } catch (err) { toast(err.message, "err"); }
+        } }, "archive");
+      missBox.append(el("div", { class: "arch-row" },
+        el("span", { class: "mono", "data-tip": x.name }, x.name),
+        el("span", { class: "dim", style: "font-size:10px" },
+          `${plural(x.n_runs, "run")} · last ${(x.last_run || "").slice(0, 10)}`),
+        sel, relink, arch));
+    });
+  }
+  paintMissing(missing || []);
+  right.append(missBox);
 
   // archived results — models deleted from ollama keep their data, hidden until restored
   const archBox = el("div");
@@ -1687,7 +1736,7 @@ async function viewLaunch() {
     if (ev.type === "pull_done") {
       refreshPulls();
       tagsBox.querySelectorAll("button[disabled]").forEach(b => { b.disabled = false; });
-      if (ev.ok) api.get("/api/models").then(d => paintModels(d.models)).catch(() => {});
+      if (ev.ok) api.get("/api/models").then(d => { paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
       else toast(`pull ${ev.model} failed`, "err");
     }
   };
