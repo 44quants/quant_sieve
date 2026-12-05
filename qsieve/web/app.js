@@ -667,7 +667,7 @@ async function viewDashboard() {
       { key: "params", label: "params", cls: "num hide-sm" },
       { key: "tps", label: "t/s", cls: "num hide-sm", title: "mean tokens/second (eval speed)" },
       { key: "ttft", label: "ttft s", cls: "num hide-sm", title: "mean time to first token, seconds" },
-      { key: "overall", label: "overall", cls: "num", title: "mean of category means over visible tests" },
+      { key: "overall", label: "overall", cls: "num overall", title: "mean of category means over visible tests" },
       ...colTests.map(ct => {
         const t = tests.find(x => x.id === ct.id);
         const lab = Object.entries(t?.labels || {}).map(([k, vs]) => vs.map(v => `${k}:${v}`).join("|")).join(" ");
@@ -677,7 +677,8 @@ async function viewDashboard() {
     ];
 
     const tbl = el("table");
-    const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"), el("th"));
+    const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"),
+      el("th", { class: "overall" })); // spacer over the overall column — keeps the tint continuous
     let lastCat = null, span = 0;
     colTests.forEach(ct => {
       if (ct.cat === lastCat) { span++; return; }
@@ -809,7 +810,7 @@ async function viewDashboard() {
     function paintBody() {
       tbody.innerHTML = "";
       // overall first — same priority as the horizontal layout's first score column
-      tbody.append(el("tr", { class: "vcat-head" },
+      tbody.append(el("tr", { class: "vcat-head overall-row" },
         el("th", null, "overall"),
         models.map(m => {
           const v = agg(m).overall;
