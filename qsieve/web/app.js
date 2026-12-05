@@ -435,7 +435,7 @@ function testMatches(t, sel, q) {
 
 // Reusable filter bar for test collections — name search + label facet chips.
 // filter: {q, sel} owned by the caller; onChange("clear"?) after any mutation.
-function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
+function testFilterBar({ tests, filter, onChange, rowKids = [] }) {
   const facets = {};
   tests.forEach(t => {
     for (const [k, vals] of Object.entries(t.labels || {}))
@@ -447,7 +447,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [], placeholder }) {
 
   const countEl = el("span", { class: "dim", style: "font-size:12px" });
   const searchInp = el("input", {
-    placeholder: placeholder || "filter tests by name — comma-separates several",
+    placeholder: "filter tests by name — comma-separates several",
     value: filter.q, class: "lb-search",
   });
   const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
@@ -629,7 +629,6 @@ async function viewDashboard() {
   const bar = testFilterBar({
     tests, filter: lbFilter,
     rowKids: [el("span", { class: "grow" }), oH, oV],
-    placeholder: "filter tests by name — comma-separates several (e.g. idiomy,gauntlet)",
     onChange: action => {
       if (action === "clear") {
         lbFilter.q = ""; lbFilter.sel = {}; lbFilter.models = null;
