@@ -66,6 +66,24 @@ qsieve serve               # http://127.0.0.1:8399
 
 Dev mode without installing: `uv run qsieve serve`.
 
+## Agent skill — `skills/quantsieve/`
+
+`skills/quantsieve/SKILL.md` teaches an agent to drive QuantSieve:
+authoring tests (via the canonical `qsieve agent-prompt` spec), running
+benchmarks, judging the review queue, managing models, and the GPU
+etiquette that keeps timings honest.
+
+Install into your agent's skills directory — symlink stays synced:
+
+```bash
+ln -s /path/to/quant_sieve/skills/quantsieve ~/.agents/skills/quantsieve
+ln -s /path/to/quant_sieve/skills/quantsieve ~/.claude/skills/quantsieve
+# or: cp -r skills/quantsieve ~/.agents/skills/quantsieve
+```
+
+Agents that scan the repo need no install — `AGENTS.md` points at the
+skill, and `qsieve agent-prompt` always prints the current test spec.
+
 ## CLI
 
 ```bash

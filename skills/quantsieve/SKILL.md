@@ -1,0 +1,91 @@
+---
+name: quantsieve
+description: Drive QuantSieve, a benchmark harness for small local LLMs — author YAML tests, run model benchmarks, judge the review queue, manage models. Use when asked to benchmark/compare local models, write a qsieve test, run a test suite, review or judge flagged cases, or pull/manage ollama models. Triggers: "benchmark X", "write a test for qsieve", quantsieve, qsieve, "compare models", review queue, "score this model", leaderboard.
+---
+
+# QuantSieve — agent playbook
+
+QuantSieve evaluates small local LLMs (~3B–40B) via deterministic
+graders. Tests are plain YAML; runs serialize on the GPU; anything a
+grader can't decide lands in a review queue. Server `qsieve serve`
+→ :8399; SQLite `~/.local/share/quantsieve/qsieve.db`; machine manifest
+`GET /api/agent`.
+
+## Workflows
+
+### Run a benchmark
+
+```bash
+qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b     # foreground, streams
+qsieve leaderboard ; qsieve results -r <run_id> [-v]
+# or API (returns immediately, queued):
+curl -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
+curl :8399/api/runs/<id>          # poll until "active": false
+```
+
+### Author a test
+
+1. **Get the canonical spec**: `qsieve agent-prompt` prints
+   `qsieve/agent_instructions.md` — the full authoring contract
+   (file format, graders, params, opencode runner). Read it; do not guess
+   field names. This SKILL does not duplicate it.
+2. **Write one YAML** — prompt test: single file; agentic (`runner:
+   opencode`): `tests/<id>/test.yaml` + `workspace/` assets.
+3. **Validate**: `qsieve validate <file>` or
+   `POST /api/tests/validate` — always before saving.
+4. **Save to the user store** `~/.local/share/quantsieve/tests/<id>.yaml`
+   — never into `qsieve/builtin_tests/` (package corpus).
+
+### Judge / review flagged cases
+
+Cases a grader can't decide sit in review (`status: needs_review`):
+
+```bash
+qsieve judge -m qwen4-256k:35b-a3b-q4_K_M     # whole queue with a strong model
+qsieve judge -m <model> -r <run_id>           # one run's pending
+# API: POST /api/review/judge · GET /api/review · POST /api/review {result_id,score,note}
+```
+
+A human can still override afterwards — judge notes get a `[judge <m>]`
+prefix.
+
+### Manage models
+
+```bash
+curl :8399/api/models
+curl -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
+curl -X DELETE :8399/api/models/<name>    # archives benchmark data (restorable)
+```
+
+## Semantics that bite
+
+- **Deterministic grading first** — `exact`/`last_line`/`contains`/
+  `regex`/`json`/`numeric`/`verify_script`. Reach for `manual` (human
+  review queue) or `multi` (weighted mix) only when mechanical grading
+  can't decide. Scores are means; "overall" = mean of category means.
+- **`labels.origin: ai` is REQUIRED** on agent-authored tests — the
+  leaderboard filters on it.
+- **Anti-contamination**: use `params` (seeded sampling) for numbers and
+  invented systems/words rather than real knowledge — memorized content
+  ruins a benchmark's signal.
+- **`timeout_s: 900`** for thinking models — they are slow; short
+  timeouts silently zero scores.
+- **`verify_script`** runs in the case workspace; env:
+  `QSIEVE_WORKSPACE`, `QSIEVE_TEST_DIR` (put verifiers here — the model
+  under test must not edit its own grader), `QSIEVE_RESPONSE_FILE`.
+  Emit `SCORE=<0..1>` or use exit code.
+- **Duplicate test ids**: first dir wins — `./tests/` (cwd) →
+  `~/.local/share/quantsieve/tests/` → builtin. Shadowing is silent.
+- **`runner: opencode`** tests need a workspace (dir or inline files) and
+  usually `verify_script` — the model acts in a disposable sandbox, you
+  grade the filesystem.
+
+## GPU etiquette — non-negotiable
+
+- Runs serialize on a file lock: fire batches freely, they execute one at
+  a time (`status: queued`).
+- **A run evicts every resident model at start** and owns the GPUs —
+  don't run interactive ollama concurrently (unloads it AND pollutes
+  the timings being measured).
+- Benchmark on an idle daemon; a QuantFlow agent run on the same box
+  will get evicted by a benchmark launch.

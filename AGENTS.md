@@ -6,6 +6,9 @@ no browser needed.
 
 ## Quick orientation
 
+Authoring tests or driving benchmarks? `skills/quantsieve/SKILL.md` is
+the distilled playbook — workflows, graders, GPU etiquette.
+
 - **Server**: `uv run qsieve serve` → `http://127.0.0.1:8399`
 - **Machine-readable manifest**: `GET /api/agent` — endpoints, concepts,
   workflows in one JSON doc. Start there.
