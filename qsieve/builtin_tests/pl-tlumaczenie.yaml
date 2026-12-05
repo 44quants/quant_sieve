@@ -1,7 +1,7 @@
 id: pl-tlumaczenie
 name: "Tłumaczenie EN→PL"
 description: >
-  Tłumaczenie z angielskiego na polski z zachowaniem rejestru.
+  Tłumaczenie z angielskiego na polski z zachowaniem tonu.
   Auto-grader sprawdza kluczowe wybory leksykalne; ocena końcowa —
   człowiek w Review.
 category: polish/tlumaczenie
@@ -20,7 +20,7 @@ defaults:
 cases:
   - id: committee-decision
     prompt: |
-      Przetłumacz na polski, zachowując formalny rejestr:
+      Przetłumacz na polski, zachowując formalny ton:
       „The committee postponed the decision until further notice."
       Odpowiedz tylko tłumaczeniem.
     grader:
@@ -32,7 +32,7 @@ cases:
         - kind: manual
           rubric: |
             Oceń 0-100: poprawność leksykalna (komitet/komisja, decyzja,
-            do odwołania / do dalszego powiadomienia), rejestr formalny,
+            do odwołania / do dalszego powiadomienia), ton formalny,
             naturalna polszczyzna.
           weight: 0.6
   - id: form-office
@@ -54,7 +54,7 @@ cases:
           weight: 0.5
   - id: regret-letter
     prompt: |
-      Przetłumacz na polski, zachowując rejestr oficjalnego pisma:
+      Przetłumacz na polski, zachowując ton oficjalnego pisma:
       „We regret to inform you that your application has been rejected."
       Odpowiedz tylko tłumaczeniem.
     grader:
@@ -65,6 +65,6 @@ cases:
           weight: 0.4
         - kind: manual
           rubric: |
-            Oceń 0-100: rejestr pisma urzędowego („z przykrością
+            Oceń 0-100: ton pisma urzędowego („z przykrością
             informujemy"), poprawne oddanie „regret", wierność treści.
           weight: 0.6

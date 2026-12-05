@@ -20,7 +20,7 @@ defaults:
 cases:
   - id: wies-brzozki
     prompt: |
-      Streszcz poniższy artykuł w maksymalnie trzech zdaniach, po polsku.
+      Streść poniższy artykuł w maksymalnie trzech zdaniach, po polsku.
 
       ARTYKUŁ:
       Mieszkańcy wsi Brzózki (gmina Stawno, powiat gryfiński) zakończyli
