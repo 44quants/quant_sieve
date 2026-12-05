@@ -445,6 +445,26 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             for name, digs in blobs.items()
         }
 
+    def _suggest_relink(old_name, meta, models):
+        """Guess which live tag an orphaned name was renamed to, by comparing
+        the stored run snapshot (family/params/quant/format) against live
+        model details. Ties broken by longest common name prefix. Needs ≥3
+        field matches; returns (name, reason) or (None, "")."""
+        keys = ("family", "parameter_size", "quantization_level", "format")
+        best, best_score, best_pre, best_fields = None, 0, -1, []
+        for m in models:
+            d = m.get("details") or {}
+            name = m.get("name") or ""
+            matched = [k for k in keys if meta.get(k) and meta[k] == d.get(k)]
+            pre = next((i for i in range(min(len(old_name), len(name)))
+                        if old_name[i] != name[i]), min(len(old_name), len(name)))
+            if (len(matched), pre) > (best_score, best_pre):
+                best, best_score, best_pre, best_fields = name, len(matched), pre, matched
+        if best_score >= 3:
+            return best, ", ".join(f.replace("_level", "").replace("_size", "")
+                                   for f in best_fields) + " match"
+        return None, ""
+
     @app.get("/api/models")
     def list_models():
         try:
@@ -453,11 +473,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(502, f"ollama unreachable: {e}")
         shared = _shared_with(_model_blobs(models))
         live = {m.get("name") for m in models}
-        missing = [
-            {"name": r["model"], "n_runs": r["n_runs"], "last_run": r["last_run"]}
-            for r in state.db.models_with_results()
-            if r["model"] not in live
-        ]
+        missing = []
+        for r in state.db.models_with_results():
+            if r["model"] in live:
+                continue
+            sug, why = _suggest_relink(r["model"], state.db.latest_model_meta(r["model"]), models)
+            missing.append({"name": r["model"], "n_runs": r["n_runs"],
+                            "last_run": r["last_run"],
+                            "suggested": sug, "suggest_reason": why})
         return {
             "models": [
                 {

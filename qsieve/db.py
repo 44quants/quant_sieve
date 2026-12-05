@@ -200,6 +200,13 @@ class DB:
         )
         return [dict(r) for r in rows]
 
+    def latest_model_meta(self, model: str) -> dict:
+        """model_meta snapshot from the model's most recent run."""
+        row = self._one(
+            "SELECT model_meta_json FROM runs WHERE model = ? "
+            "ORDER BY created_at DESC LIMIT 1", (model,))
+        return json.loads(row[0]) if row else {}
+
     def relink_model(self, old: str, new: str) -> int:
         """Point old-name results at a new model name (model renamed in ollama).
         Everything joins via run_id, so rewriting runs.model is enough.

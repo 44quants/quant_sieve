@@ -1527,8 +1527,13 @@ async function viewLaunch() {
       el("span", { class: "dim", style: "font-weight:400;font-size:10px" },
         "renamed or deleted in ollama — relink the history or archive it")));
     list.forEach(x => {
-      const sel = el("select", null,
+      const sel = el("select", { class: "miss-sel" },
         models.map(m => el("option", { value: m.name }, m.name)));
+      if (x.suggested) sel.value = x.suggested;
+      const sugMark = x.suggested
+        ? el("span", { class: "gone-mark",
+            "data-tip": `suggested — ${x.suggest_reason}` }, "≈")
+        : null;
       const relink = el("a", { href: "#", onclick: async e => {
         e.preventDefault();
         if (!sel.value) return;
@@ -1548,11 +1553,11 @@ async function viewLaunch() {
             paintArchived();
           } catch (err) { toast(err.message, "err"); }
         } }, "archive");
-      missBox.append(el("div", { class: "arch-row" },
+      missBox.append(el("div", { class: "miss-row" },
         el("span", { class: "mono", "data-tip": x.name }, x.name),
-        el("span", { class: "dim", style: "font-size:10px" },
+        el("span", { class: "dim miss-meta" },
           `${plural(x.n_runs, "run")} · last ${(x.last_run || "").slice(0, 10)}`),
-        sel, relink, arch));
+        el("span", { class: "miss-ctl" }, sel, sugMark, relink, arch)));
     });
   }
   paintMissing(missing || []);
