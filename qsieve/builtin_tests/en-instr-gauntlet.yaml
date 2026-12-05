@@ -29,7 +29,7 @@ cases:
     weight: 1.5
     prompt: |
       Describe rain in EXACTLY 5 words. No greeting, no explanation —
-      only the 5 words.
+      only the 5 words, no punctuation, words only.
     grader: {kind: regex, pattern: "^[A-Za-z']+( +[A-Za-z']+){4}[.!?]?$", full: true}
 
   - id: no-letter-e
@@ -43,7 +43,7 @@ cases:
     weight: 1.5
     prompt: |
       Explain gravity in EXACTLY 7 words. No greeting, no explanation —
-      only the 7 words.
+      only the 7 words, no punctuation, words only.
     grader: {kind: regex, pattern: "^[A-Za-z']+( +[A-Za-z']+){6}[.!?]?$", full: true}
 
   - id: json-no-e
@@ -70,6 +70,7 @@ cases:
     prompt: |
       Write a two-line poem about the sea. Constraints:
       - each line is EXACTLY 5 words
+      - no punctuation marks, words only
       - line 1 must end with the word "light"
       - line 2 must end with the word "bright"
       Output only the two lines, nothing else.
