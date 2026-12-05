@@ -409,6 +409,7 @@ input[type=range] { flex: 1; accent-color: var(--accent); height: 8px; padding: 
 th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
 th.sortable:hover { color: var(--accent); }
 th.sortable .sort-arrow { color: var(--accent); font-size: 10px; }
+th.sortable.sorted { color: var(--accent); }  /* active sort column: label matches its arrow */
 .hide-sm { display: none; }
 
 /* ---------- small screens up (≥ 560px) ---------- */

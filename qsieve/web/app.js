@@ -689,11 +689,11 @@ async function viewDashboard() {
     const headRow = el("tr");
     const arrows = {};
     cols.forEach(c => {
-      const arrowSpan = el("span", { class: "sort-arrow" });
-      arrows[c.key] = arrowSpan;
+      const a = el("span", { class: "sort-arrow" });
       const th = el("th", { class: (c.cls || "") + " sortable",
         "data-tip": (c.title ? c.title + " · " : "") + "click to sort" },
-        c.label, arrowSpan);
+        c.label, a);
+      arrows[c.key] = { th, a };
       th.onclick = () => {
         if (lbSort.key === c.key) lbSort.dir *= -1;
         else lbSort = { key: c.key, dir: (c.key === "model" || c.key === "quant" || c.key === "ttft") ? 1 : -1 };
@@ -704,8 +704,10 @@ async function viewDashboard() {
     tbl.append(el("thead", null, catRow, headRow));
 
     function paintArrows() {
-      for (const [k, s] of Object.entries(arrows)) {
-        s.textContent = lbSort.key === k ? (lbSort.dir < 0 ? " ▾" : " ▴") : "";
+      for (const [k, { th, a }] of Object.entries(arrows)) {
+        const on = lbSort.key === k;
+        th.classList.toggle("sorted", on);
+        a.textContent = on ? (lbSort.dir < 0 ? " ▾" : " ▴") : "";
       }
     }
 
@@ -769,9 +771,9 @@ async function viewDashboard() {
     const arrows = {};
     const mkTh = (key, content, cls) => {
       const a = el("span", { class: "sort-arrow" });
-      arrows[key] = a;
       const th = el("th", { class: (cls || "") + " sortable", "data-tip": "click to sort test rows" },
         content, a);
+      arrows[key] = { th, a };
       th.onclick = () => {
         if (lbSort.key === key) lbSort.dir *= -1;
         else lbSort = { key, dir: key === "test" ? 1 : -1 };
@@ -790,8 +792,11 @@ async function viewDashboard() {
     const tbody = el("tbody");
     tbl.append(tbody);
     function paintArrows() {
-      for (const [k, s] of Object.entries(arrows))
-        s.textContent = lbSort.key === k ? (lbSort.dir < 0 ? " ▾" : " ▴") : "";
+      for (const [k, { th, a }] of Object.entries(arrows)) {
+        const on = lbSort.key === k;
+        th.classList.toggle("sorted", on);
+        a.textContent = on ? (lbSort.dir < 0 ? " ▾" : " ▴") : "";
+      }
     }
     const tVal = tid => {
       if (lbSort.key === "test") return tid.toLowerCase();
@@ -1801,13 +1806,16 @@ async function viewRuns() {
   ];
   const tb = el("tbody");
   function paintArrows() {
-    for (const [k, s] of Object.entries(arrows))
-      s.textContent = runsSort.key === k ? (runsSort.dir < 0 ? " ▾" : " ▴") : "";
+    for (const [k, { th, a }] of Object.entries(arrows)) {
+      const on = runsSort.key === k;
+      th.classList.toggle("sorted", on);
+      a.textContent = on ? (runsSort.dir < 0 ? " ▾" : " ▴") : "";
+    }
   }
   tbl.append(el("thead", null, el("tr", null, cols.map(c => {
     const a = el("span", { class: "sort-arrow" });
-    arrows[c.key] = a;
     const th = el("th", { class: "sortable", "data-tip": "click to sort" }, c.label, a);
+    arrows[c.key] = { th, a };
     th.onclick = () => {
       if (runsSort.key === c.key) runsSort.dir *= -1;
       else runsSort = { key: c.key, dir: c.key === "model" || c.key === "status" ? 1 : -1 };
