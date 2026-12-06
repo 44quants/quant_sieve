@@ -47,11 +47,13 @@ def materialize_workspace(
     workspace_src: Path | None,
     inline_files: dict[str, str],
 ) -> Path:
-    workdir = Path(tempfile.mkdtemp(prefix="qsieve-agent-"))
+    workdir = Path(tempfile.mkdtemp(prefix="qsieve-agent-")).resolve()
     if workspace_src and workspace_src.is_dir():
         shutil.copytree(workspace_src, workdir, dirs_exist_ok=True)
     for rel, content in inline_files.items():
-        p = workdir / rel
+        p = (workdir / rel).resolve()
+        if not p.is_relative_to(workdir):
+            raise ValueError(f"workspace file '{rel}' escapes the workspace")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
     return workdir

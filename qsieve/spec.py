@@ -265,8 +265,10 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
         prompt = rc.get("prompt")
         prompt_file = rc.get("prompt_file")
         if prompt is None and prompt_file:
-            pf = base_dir / prompt_file
-            if pf.is_file():
+            pf = (base_dir / prompt_file).resolve()
+            if not pf.is_relative_to(base_dir.resolve()):
+                _err(errors, where, f"prompt_file '{prompt_file}' escapes the test directory")
+            elif pf.is_file():
                 prompt = pf.read_text(encoding="utf-8")
             else:
                 _err(errors, where, f"prompt_file '{prompt_file}' not found")
@@ -282,7 +284,12 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
         raw_ws = rc.get("workspace")
         if isinstance(raw_ws, dict):
             for fname, content in raw_ws.items():
-                ws_files[str(fname)] = str(content)
+                fname = str(fname)
+                fp = Path(fname)
+                if fp.is_absolute() or ".." in fp.parts:
+                    _err(errors, where, f"workspace file '{fname}' must be a relative path inside the workspace")
+                    continue
+                ws_files[fname] = str(content)
 
         if grader is None:
             grader = GraderSpec(kind="manual", options={"rubric": "Review manually."})

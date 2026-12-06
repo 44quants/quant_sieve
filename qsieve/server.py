@@ -173,6 +173,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     state = AppState(cfg)
     app = FastAPI(title="QuantSieve", version="0.1.0")
 
+    _MAX_YAML = 512 * 1024  # test specs are small; refuse blobs (yaml-parse memory bomb guard)
+    _MODEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$")
+
+    def _model_ok(name: str) -> bool:
+        return bool(_MODEL_RE.match(name)) and len(name) <= 128
+
+    def _check_yaml_size(text: str) -> None:
+        if len(text.encode("utf-8", "ignore")) > _MAX_YAML:
+            raise HTTPException(413, "yaml too large")
+
     # ------------------------------------------------------------ meta
 
     @app.get("/api/config")
@@ -297,6 +307,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def validate_test(body: ValidateBody):
         import tempfile
 
+        _check_yaml_size(body.yaml)
+
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as f:
             f.write(body.yaml)
             tmp = Path(f.name)
@@ -317,6 +329,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         wizard can hydrate its form fields from agent-produced YAML."""
         import tempfile
 
+        _check_yaml_size(body.yaml)
         try:
             doc = yaml.safe_load(body.yaml)
         except yaml.YAMLError as e:
@@ -357,6 +370,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/api/tests")
     def create_test(body: CreateTestBody):
+        _check_yaml_size(body.yaml)
         try:
             doc = yaml.safe_load(body.yaml)
         except yaml.YAMLError as e:
@@ -384,6 +398,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(404, f"test '{test_id}' not found")
         if cfg.user_tests_dir not in t.path.parents and t.path.parent != cfg.user_tests_dir:
             raise HTTPException(403, "only user tests can be edited via UI")
+        _check_yaml_size(body.yaml)
         try:
             doc = yaml.safe_load(body.yaml)
         except yaml.YAMLError as e:
@@ -512,8 +527,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         """Search ollama.com for models by name — returns download counts,
         sizes, context, capabilities per match."""
         q = q.strip()
-        if not q:
-            raise HTTPException(400, "q required")
+        if not q or len(q) > 200:
+            raise HTTPException(400, "q required (max 200 chars)")
         try:
             r = httpx.get("https://ollama.com/search", params={"q": q}, timeout=20,
                           headers={"User-Agent": "Mozilla/5.0"})
@@ -557,8 +572,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         """List available tags for a model — scraped from ollama.com (the OCI
         registry has no tag-listing endpoint)."""
         ns_name = name.strip().lower()
-        if not ns_name:
-            raise HTTPException(400, "name required")
+        if not _model_ok(ns_name) or ".." in ns_name.split("/"):
+            raise HTTPException(400, "invalid model name")
         path = ns_name if "/" in ns_name else f"library/{ns_name}"
         try:
             r = httpx.get(f"https://ollama.com/{path}/tags", timeout=20,
@@ -595,8 +610,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.post("/api/models/pull")
     def pull_model(body: PullBody):
         name = body.name.strip()
-        if not name:
-            raise HTTPException(400, "model name required")
+        if not _model_ok(name):
+            raise HTTPException(400, "invalid model name")
         cur = state.pulls.get(name)
         if cur and cur["status"] not in ("done", "error"):
             return {"ok": True, "already_pulling": True}
@@ -610,6 +625,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.delete("/api/models/pulls/{name:path}")
     def dismiss_pull(name: str):
+        if not _model_ok(name):
+            raise HTTPException(400, "invalid model name")
         st = state.pulls.get(name)
         if not st:
             raise HTTPException(404, f"no pull '{name}'")
@@ -620,6 +637,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.delete("/api/models/{name:path}")
     def delete_model(name: str):
+        if not _model_ok(name):
+            raise HTTPException(400, "invalid model name")
         try:
             models = state.ollama.list_models()
         except Exception as e:
@@ -652,6 +671,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         old, new = body.old.strip(), body.new.strip()
         if not old or not new:
             raise HTTPException(400, "old and new required")
+        if not (_model_ok(old) and _model_ok(new)):
+            raise HTTPException(400, "invalid model name")
         if old == new:
             raise HTTPException(400, "old and new are the same")
         try:
@@ -672,6 +693,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/api/models/{name:path}/unarchive")
     def unarchive_model(name: str):
+        if not _model_ok(name):
+            raise HTTPException(400, "invalid model name")
         state.db.unarchive_model(name)
         return {"ok": True}
 
@@ -682,6 +705,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         state.reload_tests()
         if not body.tests or not body.models:
             raise HTTPException(400, "select at least one test and one model")
+        if len(body.tests) > 200 or len(body.models) > 100:
+            raise HTTPException(413, "too many tests/models in one launch")
+        bad = [m for m in body.models if not _model_ok(m)]
+        if bad:
+            raise HTTPException(400, f"invalid model names: {bad}")
+        if "seed" in body.options:
+            try:
+                int(body.options["seed"])
+            except (TypeError, ValueError):
+                raise HTTPException(400, "options.seed must be an integer")
         missing = [t for t in body.tests if t not in state.tests]
         if missing:
             raise HTTPException(404, f"unknown tests: {missing}")
@@ -695,7 +728,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/runs")
     def list_runs(limit: int = 100):
-        return {"runs": state.db.list_runs(limit)}
+        return {"runs": state.db.list_runs(max(1, min(limit, 500)))}
 
     @app.get("/api/runs/{run_id}")
     def run_detail(run_id: str):
@@ -783,6 +816,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def start_judge(body: JudgeBody):
         if state.judge.get("running"):
             raise HTTPException(409, "a judge job is already running")
+        if not _model_ok(body.model):
+            raise HTTPException(400, "invalid model name")
+        if body.result_ids and len(body.result_ids) > 2000:
+            raise HTTPException(413, "too many result_ids")
         state.reload_tests()
         if body.result_ids:
             cases = [c for rid in body.result_ids

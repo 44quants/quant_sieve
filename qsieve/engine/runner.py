@@ -19,7 +19,7 @@ from ..config import Config
 from ..db import DB
 from ..spec import TestSpec, render_prompt, sample_params
 from .graders import GradeContext, grade
-from .ollama import OllamaClient, hardware_string
+from .ollama import ChatResult, OllamaClient, hardware_string
 from .opencode_runner import materialize_workspace, run_agentic_case
 from .runlock import RunLock
 
@@ -282,7 +282,12 @@ class Runner:
             pass
 
     def _run_opencode(self, spec, case, prompt, model, opts, _delta, _abort):
-        workdir = materialize_workspace(spec.workspace_dir, case.workspace_files)
+        try:
+            workdir = materialize_workspace(spec.workspace_dir, case.workspace_files)
+        except ValueError as e:
+            chat = ChatResult()
+            chat.error = str(e)
+            return chat, None, None
         res = run_agentic_case(
             model=model,
             prompt=prompt,
