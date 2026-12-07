@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import json
 import threading
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 import typer
 from rich import box
-from rich.console import Console
+from rich.console import Console, Group
 from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
 from .config import get_config
 from .db import DB
+from .engine.aliases import canonical_model, resolve_model, registry_name
 from .engine.ollama import OllamaClient, hardware_string
 from .engine.runner import EventBus, RunJob, Runner
 from .engine.runlock import RunLock, RunLockError
@@ -65,6 +68,8 @@ def run(
     temperature: Optional[float] = typer.Option(None, "--temperature"),
     num_ctx: Optional[int] = typer.Option(None, "--num-ctx"),
     timeout_s: Optional[int] = typer.Option(None, "--timeout-s"),
+    case: list[str] = typer.Option([], "--case", "-c",
+        help="Run only these cases — 'test_id/case_id' or bare case_id (repeatable)"),
 ):
     """Run tests against model(s) in the foreground."""
     cfg, db, tests, errors, bus, runner = _ctx()
@@ -79,6 +84,19 @@ def run(
     options = {"seed": seed, "temperature": temperature,
                "num_ctx": num_ctx, "timeout_s": timeout_s}
     options = {k: v for k, v in options.items() if v is not None}
+    if case:
+        only: dict[str, list[str]] = {}
+        for raw in case:
+            tid, cid = raw.split("/", 1) if "/" in raw else (None, raw)
+            hit = [s for s in specs if (tid is None or s.id == tid)
+                   and any(c.id == cid for c in s.cases)]
+            if not hit:
+                err_console.print(f"[red]no case '{raw}' in the selected tests[/]")
+                raise typer.Exit(1)
+            for s in hit:
+                only.setdefault(s.id, []).append(cid)
+        options["cases"] = only
+        specs = Runner.filter_cases(specs, only)
 
     for m in model:
         lock = RunLock(cfg.home / "run.lock")
@@ -92,8 +110,17 @@ def run(
             meta = runner.client.show(m)
         except Exception:
             meta = {"name": m}
+        # same-weight tags are one model — results group under the registry
+        # name; the concrete tag drives inference + provenance
+        canon, run_tag = resolve_model(
+            cfg.ollama_url, m, {r["model"] for r in db.models_with_results()})
+        if run_tag != canon:
+            options["launched_tag"] = run_tag
+        if canon != m:
+            console.print(f"[dim]{m} → results group under {canon}"
+                          + (f" (running {run_tag})" if run_tag != m else "") + "[/]")
         run_id = db.create_run(
-            model=m, test_ids=[t.id for t in specs], n_cases=n_cases,
+            model=canon, test_ids=[t.id for t in specs], n_cases=n_cases,
             seed=seed, options=options, model_meta=meta, hardware=hardware_string(),
         )
         for t in specs:
@@ -103,7 +130,7 @@ def run(
         console.rule(f"[bold cyan]run {run_id}[/] — [magenta]{m}[/]")
         done = threading.Event()
         _cli_progress(bus, run_id, done)
-        runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=m, options=options), lock=lock)
+        runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=run_tag, options=options), lock=lock)
         done.set()
         run = db.get_run(run_id)
         console.print(f"run [bold]{run_id}[/] → [{_status_color(run['status'])}]{run['status']}[/]")
@@ -212,9 +239,102 @@ def list_runs_cmd():
     for col in ("id", "model", "status", "progress", "created"):
         tbl.add_column(col)
     for r in db.list_runs(50):
-        tbl.add_row(r["id"], r["model"], r["status"],
+        tbl.add_row(r["id"], registry_name(r["model"]), r["status"],
                     f"{r['n_done']}/{r['n_cases']}", r["created_at"][:19])
     console.print(tbl)
+
+
+# ------------------------------------------------------------------ status
+
+def _fmt_age(iso: str) -> str:
+    try:
+        secs = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(iso)).total_seconds())
+    except (TypeError, ValueError):
+        return "?"
+    if secs < 60:
+        return f"{secs:.0f}s"
+    if secs < 3600:
+        return f"{secs // 60:.0f}m{secs % 60:02.0f}s"
+    return f"{secs / 3600:.1f}h"
+
+
+def _fmt_until(iso: str) -> str:
+    try:
+        secs = max(0.0, (datetime.fromisoformat(iso) - datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError):
+        return "?"
+    if secs < 60:
+        return f"{secs:.0f}s"
+    if secs < 86400:
+        return f"{secs // 60:.0f}m"
+    return "sticky"
+
+
+def _status_view(cfg, db, client) -> Group:
+    parts = []
+    try:
+        resident = client.ps_detail()
+        if resident:
+            desc = ", ".join(
+                f"{m.get('name', '?')} [dim]({m.get('size', 0) / 2**30:.1f} GB"
+                + (f", {m['processor']}" if m.get("processor") else "")
+                + f", {_fmt_until(m.get('expires_at', ''))} left)[/]"
+                for m in resident)
+        else:
+            desc = "[dim]none resident[/]"
+        parts.append(Text.from_markup(f"[bold]ollama[/] {cfg.ollama_url} — {desc}"))
+    except Exception as e:
+        parts.append(Text.from_markup(f"[red]ollama unreachable[/] at {cfg.ollama_url}: {e}"))
+
+    runs = db.list_runs(50)
+    active = [r for r in runs if r["status"] == "running"]
+    queued = [r for r in runs if r["status"] == "queued"]
+
+    for r in active:
+        parts.append(Text.from_markup(
+            f"\n[bold cyan]run {r['id']}[/] — {registry_name(r['model'])} — "
+            f"{r['n_done']}/{r['n_cases']} cases · elapsed {_fmt_age(r.get('started_at') or r['created_at'])}"))
+        cases = db.get_cases(r["id"])
+        for c in cases:
+            if c["status"] == "running":
+                parts.append(Text.from_markup(
+                    f"  [yellow]▸ now:[/] {c['test_id']}/{c['case_id']}"))
+        done = [c for c in cases if c["status"] == "scored"]
+        if done:
+            tail = " · ".join(
+                f"{c['case_id']}:{(c['score_human'] if c['score_human'] is not None else c['score_auto']) or 0:.0f}"
+                for c in done[-6:])
+            parts.append(Text.from_markup(f"  [dim]done: {tail}[/]"))
+
+    if queued:
+        parts.append(Text.from_markup(
+            f"\n[bold]queued[/]: " + " · ".join(f"{r['id']} ({registry_name(r['model'])})" for r in queued)))
+
+    done_runs = [r for r in runs if r["status"] in ("completed", "failed", "aborted")][:3]
+    if done_runs:
+        parts.append(Text.from_markup(
+            f"\n[bold]recent[/]: " + " · ".join(
+                f"{r['id']} {registry_name(r['model'])} [{_status_color(r['status'])}]{r['status']}[/] {r['n_done']}/{r['n_cases']}"
+                for r in done_runs)))
+    return Group(*parts)
+
+
+@app.command()
+def status(
+    watch: float = typer.Option(0, "--watch", "-w",
+                                help="Refresh every N seconds (Ctrl-C to stop)."),
+):
+    """Live status: resident VRAM models, active/queued runs, current case."""
+    cfg, db, *_ = _ctx()
+    client = OllamaClient(cfg.ollama_url)
+    if watch:
+        with Live(_status_view(cfg, db, client), console=console,
+                  refresh_per_second=4) as live:
+            while True:
+                time.sleep(watch)
+                live.update(_status_view(cfg, db, client))
+    else:
+        console.print(_status_view(cfg, db, client))
 
 
 # ------------------------------------------------------------------ models
@@ -238,8 +358,9 @@ def models():
                     d.get("parameter_size", ""), d.get("quantization_level", ""),
                     d.get("family", ""))
     console.print(tbl)
-    live = {m.get("name") for m in ms}
-    missing = [r for r in db.models_with_results() if r["model"] not in live]
+    live = {registry_name(m.get("name") or "") for m in ms}
+    missing = [r for r in db.models_with_results()
+               if registry_name(r["model"]) not in live]
     if missing:
         console.print("[yellow]results without a live model (renamed or deleted in ollama):[/]")
         for r in missing:
@@ -260,8 +381,8 @@ def relink(
     except Exception as e:
         err_console.print(f"[red]Ollama unreachable at {cfg.ollama_url}[/]: {e}")
         raise typer.Exit(1)
-    if new not in live:
-        err_console.print(f"[red]'{new}' is not a model in ollama[/] — relink only onto an existing tag")
+    if new not in live and new not in {registry_name(t) for t in live}:
+        err_console.print(f"[red]'{new}' is not a model in ollama[/] — relink onto an existing tag or its canonical name")
         raise typer.Exit(1)
     n = db.relink_model(old, new)
     if not n:
@@ -325,16 +446,22 @@ def results(run: str = typer.Option(..., "--run", "-r"), verbose: bool = typer.O
     if not r:
         err_console.print(f"[red]run '{run}' not found[/]")
         raise typer.Exit(1)
-    console.rule(f"[bold]{run}[/] {r['model']} — {r['status']}")
+    console.rule(f"[bold]{run}[/] {registry_name(r['model'])} — {r['status']}")
     for c in db.get_cases(run):
         score = c["score_human"] if c["score_human"] is not None else c["score_auto"]
         sc = f"{score:.0f}" if score is not None else "–"
         if c["score_human"] is not None:
             sc += "*"   # human/judge override
+        meta = ""
+        if c["done_reason"] and c["done_reason"] != "stop":
+            meta += f"  [red]done:{c['done_reason']}[/]"
+        if c["thinking"]:
+            meta += f"  [dim]think={len(c['thinking'])}ch[/]"
         console.print(
             f"  [{_status_color(c['status'])}]{c['status']:<12}[/] "
             f"{c['test_id']}/{c['case_id']}  score=[bold]{sc}[/]"
             + (f"  [dim]{c['tps']} tok/s ttft={c['ttft_ms']}ms[/]" if c["tps"] else "")
+            + meta
         )
         if verbose and c["response"]:
             console.print(Text(c["response"][:1500], style="dim"))

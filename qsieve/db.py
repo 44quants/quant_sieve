@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS case_results (
     prompt_tokens INTEGER,
     eval_tokens INTEGER,
     transcript_json TEXT,
+    thinking TEXT,
+    done_reason TEXT,
     created_at TEXT NOT NULL,
     UNIQUE(run_id, test_id, case_id)
 );
@@ -83,6 +85,14 @@ class DB:
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(SCHEMA)
+            ver = self._conn.execute("PRAGMA user_version").fetchone()[0]
+            if ver < 2:
+                cols = {r[1] for r in self._conn.execute(
+                    "PRAGMA table_info(case_results)").fetchall()}
+                for col in ("thinking", "done_reason"):
+                    if col not in cols:
+                        self._conn.execute(
+                            f"ALTER TABLE case_results ADD COLUMN {col} TEXT")
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self._conn.commit()
 
@@ -164,16 +174,23 @@ class DB:
                     "WHERE status IN ('pending','running')")
         return n
 
+    def abort_open_cases(self, run_id: str) -> None:
+        """Interrupt path: flip a run's never-finished cases to 'aborted'
+        (distinct from the global crash sweep — scoped to one run)."""
+        self._x(
+            "UPDATE case_results SET status = 'aborted', error = 'interrupted' "
+            "WHERE run_id = ? AND status IN ('pending','running')", (run_id,))
+
     def get_run(self, run_id: str) -> dict | None:
         row = self._one("SELECT * FROM runs WHERE id = ?", (run_id,))
         return dict(row) if row else None
 
-    def list_runs(self, limit: int = 100) -> list[dict]:
+    def list_runs(self, limit: int = 100, offset: int = 0) -> list[dict]:
         rows = self._q(
             """SELECT * FROM runs
                WHERE model NOT IN (SELECT model FROM model_archive)
-               ORDER BY created_at DESC LIMIT ?""",
-            (limit,),
+               ORDER BY created_at DESC LIMIT ? OFFSET ?""",
+            (limit, offset),
         )
         return [dict(r) for r in rows]
 
@@ -287,34 +304,106 @@ class DB:
     # ------------------------------------------------------------ leaderboard
 
     def leaderboard(self) -> list[dict]:
-        """Latest run per (model, test); mean final score per case group."""
+        """Latest result per case across completed runs; mean over the cases.
+        A partial (filtered) run supersedes only the cases it ran, not the
+        whole cell — single-case reruns patch the cell, not replace it.
+        Failed cases (error/timeout) score 0 — a non-answer is not a pass."""
+        from .engine.aliases import registry_name
         rows = self._q(
             """
-            WITH latest AS (
-                SELECT c.test_id, r.model, MAX(r.created_at) AS latest_ts
-                FROM case_results c JOIN runs r ON r.id = c.run_id
-                WHERE r.status = 'completed'
-                GROUP BY c.test_id, r.model
-            )
-            SELECT c.test_id, r.model, r.model_meta_json, r.id AS run_id,
-                   r.created_at AS run_at,
-                   AVG(COALESCE(c.score_human, c.score_auto)) AS score,
-                   COUNT(*) AS n,
-                   AVG(c.tps) AS avg_tps,
-                   AVG(c.ttft_ms) AS avg_ttft,
-                   AVG(c.duration_ms) AS avg_duration,
-                   SUM(CASE WHEN c.status = 'timeout' THEN 1 ELSE 0 END) AS n_timeout,
-                   SUM(CASE WHEN c.score_human IS NOT NULL THEN 1 ELSE 0 END) AS n_human,
-                   SUM(CASE WHEN COALESCE(c.score_human, c.score_auto) IS NULL
-                            OR c.status = 'needs_review' THEN 1 ELSE 0 END) AS pending
-            FROM case_results c
-            JOIN runs r ON r.id = c.run_id
-            JOIN latest l ON l.test_id = c.test_id AND l.model = r.model AND l.latest_ts = r.created_at
-            WHERE r.status = 'completed' AND r.model NOT IN (SELECT model FROM model_archive)
-            GROUP BY c.test_id, r.model
+            SELECT c.test_id, c.case_id, c.status, c.score_auto, c.score_human,
+                   c.tps, c.ttft_ms, c.duration_ms,
+                   r.model, r.model_meta_json, r.id AS run_id, r.created_at AS run_at
+            FROM case_results c JOIN runs r ON r.id = c.run_id
+            WHERE r.status = 'completed'
+              AND r.model NOT IN (SELECT model FROM model_archive)
+            ORDER BY r.created_at, c.id
             """
         )
-        return [dict(r) for r in rows]
+        latest: dict[tuple, dict] = {}
+        for r in rows:
+            d = dict(r)
+            d["model"] = registry_name(d["model"])
+            latest[(d["test_id"], d["model"], d["case_id"])] = d
+        cells: dict[tuple, dict] = {}
+        for (tid, model, _), c in latest.items():
+            cell = cells.setdefault((tid, model), {
+                "test_id": tid, "model": model, "run_id": c["run_id"],
+                "run_at": c["run_at"], "model_meta_json": c["model_meta_json"],
+                "_scores": [], "_tps": [], "_ttft": [], "_dur": [],
+                "n": 0, "n_failed": 0, "n_human": 0, "pending": 0,
+            })
+            if c["run_at"] >= cell["run_at"]:
+                cell.update(run_id=c["run_id"], run_at=c["run_at"],
+                            model_meta_json=c["model_meta_json"])
+            cell["n"] += 1
+            if c["status"] in ("error", "timeout"):
+                cell["_scores"].append(0.0)
+                cell["n_failed"] += 1
+            elif c["status"] == "aborted":
+                cell["n_failed"] += 1
+            else:
+                s = c["score_human"] if c["score_human"] is not None else c["score_auto"]
+                if s is not None:
+                    cell["_scores"].append(s)
+                if c["status"] == "needs_review":
+                    cell["pending"] += 1
+            if c["score_human"] is not None:
+                cell["n_human"] += 1
+            for dst, src in (("_tps", "tps"), ("_ttft", "ttft_ms"), ("_dur", "duration_ms")):
+                if c[src] is not None:
+                    cell[dst].append(c[src])
+        out = []
+        for cell in cells.values():
+            cell["score"] = (sum(cell["_scores"]) / len(cell["_scores"])) if cell["_scores"] else None
+            cell["avg_tps"] = (sum(cell["_tps"]) / len(cell["_tps"])) if cell["_tps"] else None
+            cell["avg_ttft"] = (sum(cell["_ttft"]) / len(cell["_ttft"])) if cell["_ttft"] else None
+            cell["avg_duration"] = (sum(cell["_dur"]) / len(cell["_dur"])) if cell["_dur"] else None
+            cell["time_ms"] = sum(cell["_dur"]) if cell["_dur"] else None
+            for k in ("_scores", "_tps", "_ttft", "_dur"):
+                del cell[k]
+            out.append(cell)
+        return out
+
+    def pacer(self) -> dict[str, dict[str, float]]:
+        """Expected wall time per case — median duration_ms across all
+        completed runs (all models). TimeAttack sizes track segments with
+        these until a live run supplies real numbers."""
+        rows = self._q(
+            """SELECT c.test_id, c.case_id, c.duration_ms
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE r.status = 'completed' AND c.duration_ms IS NOT NULL
+               ORDER BY c.test_id, c.case_id, c.duration_ms"""
+        )
+        groups: dict[tuple, list] = {}
+        for r in rows:
+            groups.setdefault((r["test_id"], r["case_id"]), []).append(r["duration_ms"])
+        out: dict[str, dict[str, float]] = {}
+        for (tid, cid), ds in groups.items():
+            m = len(ds) // 2
+            med = ds[m] if len(ds) % 2 else (ds[m - 1] + ds[m]) / 2
+            out.setdefault(tid, {})[cid] = med
+        return out
+
+    def cell_cases(self, model: str, test_id: str) -> list[dict]:
+        """Latest result per case for one (model, test) cell across all
+        completed runs — same merge semantics as leaderboard()."""
+        from .engine.aliases import registry_name
+        rows = self._q(
+            """SELECT c.*, r.model, r.created_at AS run_at
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE c.test_id = ? AND r.status = 'completed'
+                 AND r.model NOT IN (SELECT model FROM model_archive)
+               ORDER BY r.created_at, c.id""",
+            (test_id,),
+        )
+        latest: dict[str, dict] = {}
+        for r in rows:
+            d = dict(r)
+            if registry_name(d["model"]) != model:
+                continue
+            latest[d["case_id"]] = d
+        return list(latest.values())
 
     def model_scores(self, model: str) -> list[dict]:
         rows = self._q(

@@ -22,6 +22,7 @@ class ChatResult:
     prompt_tokens: int | None = None
     eval_tokens: int | None = None
     done_reason: str | None = None
+    thinking: str = ""
     timed_out: bool = False
 
 
@@ -47,11 +48,15 @@ class OllamaClient:
         r.raise_for_status()
         return r.json().get("models", [])
 
-    def ps(self) -> list[str]:
-        """Names of models currently resident in VRAM."""
+    def ps_detail(self) -> list[dict[str, Any]]:
+        """Raw /api/ps records: name, size, processor, expires_at, ..."""
         r = self._client.get("/api/ps", timeout=15)
         r.raise_for_status()
-        return [m.get("model") or m.get("name") for m in r.json().get("models", [])]
+        return r.json().get("models", [])
+
+    def ps(self) -> list[str]:
+        """Names of models currently resident in VRAM."""
+        return [m.get("model") or m.get("name") for m in self.ps_detail()]
 
     def show(self, model: str) -> dict[str, Any]:
         """Snapshot model metadata for reproducibility (quant, params, ctx)."""
@@ -70,6 +75,8 @@ class OllamaClient:
                 next((k for k in (data.get("model_info") or {}) if k.endswith(".context_length")), ""),
                 "",
             ),
+            "thinking": data.get("thinking") or {},
+            "capabilities": data.get("capabilities") or [],
             "ollama_version": self.version(),
         }
 
@@ -98,6 +105,7 @@ class OllamaClient:
         t0 = time.monotonic()
         first_token_at: float | None = None
         chunks: list[str] = []
+        think_chunks: list[str] = []
         timeout = timeout_s or self.timeout_s
 
         try:
@@ -117,9 +125,13 @@ class OllamaClient:
                         obj = json.loads(line)
                     except json.JSONDecodeError:
                         continue
-                    if first_token_at is None and (obj.get("message") or {}).get("content"):
+                    msg = obj.get("message") or {}
+                    if first_token_at is None and (msg.get("content") or msg.get("thinking")):
                         first_token_at = time.monotonic()
-                    delta = (obj.get("message") or {}).get("content") or ""
+                    think_delta = msg.get("thinking") or ""
+                    if think_delta:
+                        think_chunks.append(think_delta)
+                    delta = msg.get("content") or ""
                     if delta:
                         chunks.append(delta)
                         if on_delta:
@@ -142,6 +154,7 @@ class OllamaClient:
             return result
 
         result.text = "".join(chunks)
+        result.thinking = "".join(think_chunks)
         end = time.monotonic()
         result.duration_ms = int((end - t0) * 1000)
         if first_token_at is not None:
@@ -154,6 +167,12 @@ class OllamaClient:
                 "/api/chat",
                 json={"model": model, "messages": [], "keep_alive": 0, "stream": False},
             )
+        except Exception:
+            pass
+
+    def delete(self, model: str) -> None:
+        try:
+            self._client.request("DELETE", "/api/delete", json={"model": model})
         except Exception:
             pass
 

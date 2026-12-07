@@ -15,7 +15,7 @@ version: 1
 defaults:
   temperature: 0.0
   seed: 42
-  num_ctx: 4096
+  num_ctx: 16384
   timeout_s: 900
 cases:
   - id: wzielam

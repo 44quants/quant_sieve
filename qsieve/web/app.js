@@ -53,18 +53,52 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const scoreClass = s => s == null ? "" : s >= 70 ? "s-good" : s >= 40 ? "s-mid" : "s-bad";
 const fmtScore = s => s == null ? "–" : (Math.round(s * 10) / 10).toString();
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const fmtDur = s => { s = Math.round(+s || 0);
+  if (s < 60) return s + "s";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (h) return m ? `${h}h${m}m` : `${h}h`;
+  return sec ? `${m}m${sec}s` : `${m}m`; };
+
+// minimal YAML highlighter — regexes, not a parser; good enough for test specs
+function yamlHl(src) {
+  const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const hlVal = v => esc(v)
+    .replace(/('[^']*'|"[^"]*")/g, '<span class="ys">$1</span>')
+    .replace(/\b(true|false|null|~)\b/g, '<span class="yb">$1</span>')
+    .replace(/(^|\s|\[|\{)(-?\d+\.?\d*)(?=\s|,|\]|$)/g, '$1<span class="yn">$2</span>');
+  return src.split("\n").map(line => {
+    const ci = line.search(/(^|\s)#/);
+    const body = ci >= 0 ? line.slice(0, ci) : line;
+    const comment = ci >= 0 ? line.slice(ci) : "";
+    let out;
+    const m = body.match(/^(\s*-?\s*)([A-Za-z0-9_.\-]+)(\s*):(.*)$/);
+    if (m)
+      out = `<span class="yp">${esc(m[1])}</span><span class="yk">${esc(m[2])}</span><span class="yp">${esc(m[3])}:</span>` + hlVal(m[4]);
+    else {
+      const lm = body.match(/^(\s*)(-)(\s+.*)?$/);
+      out = lm ? `<span class="yp">${esc(lm[1])}-</span>` + hlVal(lm[3] || "") : hlVal(body);
+    }
+    return out + (comment ? `<span class="yc">${esc(comment)}</span>` : "");
+  }).join("\n");
+}
+function yamlEl(src) {
+  const p = el("pre", { class: "mono yaml" });
+  p.innerHTML = yamlHl(src);
+  return p;
+}
 
 // '*' = score was overridden by human review or the LLM judge.
 // `note` carries provenance ('[judge <model>] …' or a human's note).
 const ovMark = tip => el("sup", { class: "ov-mark",
   "data-tip": tip ? `override — ${tip}` : "score overridden by human review / judge" }, "*");
 
-function scoreCell(score, pending, nHuman) {
+function scoreCell(score, pending, nHuman, nFailed) {
   return el("span", { class: "scorebar" },
     el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
     el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
     nHuman ? ovMark(`${plural(nHuman, "case")} overridden by human review / judge`) : null,
-    pending ? el("span", { class: "chip", "data-tip": `${plural(pending, "case")} awaiting human review` }, `${pending}⧖`) : null);
+    pending ? el("span", { class: "chip", "data-tip": `${plural(pending, "case")} awaiting human review` }, `${pending}⧖`) : null,
+    nFailed ? el("span", { class: "chip", "data-tip": `${plural(nFailed, "case")} errored/timed out — excluded from score` }, `${nFailed}⚠`) : null);
 }
 
 // opencode --format json event stream → compact action log for review.
@@ -129,13 +163,30 @@ document.addEventListener("scroll", () => { _tipFor = null; _tip.classList.add("
 function showModal(...content) {
   const card = el("div", { class: "modal-card" }, ...content);
   const overlay = el("div", { class: "modal-overlay" }, card);
-  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); };
+  const close = () => { overlay.remove(); document.removeEventListener("keydown", onKey); card.onclose?.(); };
   const onKey = e => { if (e.key === "Escape") close(); };
   overlay.addEventListener("mousedown", e => { if (e.target === overlay) close(); });
   document.addEventListener("keydown", onKey);
   document.body.append(overlay);
   card.querySelector("input,select,button")?.focus();
   return { card, close };
+}
+
+// themed replacement for window.confirm — resolves false on every dismiss path
+function confirmBox(msg, { danger = false, ok = "confirm", title = "are you sure?" } = {}) {
+  return new Promise(resolve => {
+    const done = v => { close(); resolve(v); };
+    const { card, close } = showModal(
+      el("div", { class: "modal-head" },
+        el("div", { style: "font-weight:600" }, title),
+        el("button", { class: "chip", type: "button", onclick: () => done(false) }, "✕")),
+      el("p", { style: "margin:4px 0 14px" }, msg),
+      el("div", { class: "btn-row", style: "justify-content:flex-end" },
+        el("button", { type: "button", onclick: () => done(false) }, "cancel"),
+        el("button", { class: danger ? "danger" : "primary", type: "button",
+          onclick: () => done(true) }, ok)));
+    card.onclose = () => resolve(false);
+  });
 }
 
 // leaderboard cell → test details + rerun
@@ -146,11 +197,12 @@ async function ollamaModels() {
 }
 
 async function cellModal(m, t, cell, lbModels) {
-  const { card, close } = showModal(el("div", { class: "loading" }, "loading…"));
+  const { card, close: _close } = showModal(el("div", { class: "loading" }, "loading…"));
+  const close = () => { clearInterval(poll); _close(); };
   const models = await ollamaModels().catch(() => []);
   let curModel = m.model;
 
-  const modelSel = el("select", null,
+  const modelSel = el("select", { style: "width:auto;flex:1 1 200px;min-width:0" },
     models.length ? models.map(name => el("option", { value: name, selected: name === m.model || null }, name))
                   : el("option", { value: m.model }, m.model));
   if (!models.includes(m.model) && models.length)
@@ -166,6 +218,7 @@ async function cellModal(m, t, cell, lbModels) {
   const casesBox = el("div", { class: "modal-cases" });
   const runLinkBox = el("div");
   const body = el("div");
+  let chipsRow, rerunBtn;
   const customLink = el("a", { class: "btn" }, "custom run →");
   card.innerHTML = "";
   appx(card,
@@ -176,7 +229,7 @@ async function cellModal(m, t, cell, lbModels) {
            (t?.id || "") + (t ? ` · ${t.n_cases} case${t.n_cases === 1 ? "" : "s"}` : ""))),
       el("button", { class: "chip", type: "button", onclick: close }, "✕")),
     el("p", { class: "dim", style: "font-size:12px;margin:4px 0 10px" }, t?.description || ""),
-    el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" },
+    chipsRow = el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px" },
       t ? el("span", { class: "chip cat" }, t.category) : null,
       t ? el("span", { class: "chip runner-" + t.runner }, t.runner) : null,
       labChips),
@@ -186,7 +239,7 @@ async function cellModal(m, t, cell, lbModels) {
     el("div", { class: "btn-row", style: "margin-top:14px;align-items:center" },
       el("span", { class: "dim", style: "font-size:12px" }, "rerun on"),
       modelSel,
-      el("button", { class: "primary", type: "button", onclick: rerun }, "▶ rerun"),
+      rerunBtn = el("button", { class: "primary", type: "button", onclick: () => rerun() }, "▶ rerun"),
       customLink),
     body);
 
@@ -194,20 +247,69 @@ async function cellModal(m, t, cell, lbModels) {
     customLink.href = `#/launch?tests=${encodeURIComponent(t?.id || "")}&models=${encodeURIComponent(name)}`;
   }
 
-  async function rerun() {
+  async function rerun(caseId) {
     body.innerHTML = "";
     body.append(el("div", { class: "dim", style: "margin-top:10px" }, "launching…"));
+    const options = caseId ? { cases: { [t.id]: [caseId] } } : {};
+    const what = caseId ? `case '${caseId}'` : "this test";
     try {
-      const r = await api.post("/api/launch", { tests: [t.id], models: [modelSel.value], options: {} });
+      const r = await api.post("/api/launch", { tests: [t.id], models: [modelSel.value], options });
       body.innerHTML = "";
       body.append(el("div", { class: "notice ok", style: "margin-top:10px" },
-        `queued — this test × ${modelSel.value} will run after any run in progress. `,
+        `queued — ${what} × ${modelSel.value} will run after any run in progress. `,
         el("a", { href: "#/run/" + r.run_ids[0], style: "color:inherit;font-weight:600" }, "watch it →")));
+      refreshRunState();
     } catch (e) {
       body.innerHTML = "";
       body.append(el("div", { class: "notice err", style: "margin-top:10px" }, e.message));
     }
   }
+  const rerunCase = cid => rerun(cid);
+
+  // live rerun indicators — a queued/running run covering this cell turns the
+  // ↻ into a status dot (● pulsing = executing, ● steady = scheduled) and
+  // disables the rerun button; polled so it tracks other clients too.
+  const caseInd = {};            // case_id -> indicator span, rebuilt per renderFor
+  let activeRuns = [], prevActive = false;
+  const cellRuns = () => activeRuns.filter(r => r.model === curModel && r.tests.includes(t?.id));
+  const covers = (r, cid) => !r.cases || !(t.id in r.cases) || r.cases[t.id].includes(cid);
+  const caseState = cid => cellRuns().some(r => r.status === "running" && covers(r, cid)) ? "running"
+                         : cellRuns().some(r => r.status === "queued" && covers(r, cid)) ? "queued" : null;
+  const testState = () => cellRuns().find(r => r.status === "running") ? "running"
+                        : cellRuns().find(r => r.status === "queued") ? "queued" : null;
+
+  function paintRunState() {
+    for (const [cid, s] of Object.entries(caseInd)) {
+      const st = caseState(cid);
+      s.className = "rerun-one " + (st ? "run-dot " + st : "dim");
+      s.textContent = st ? "●" : "↻";
+      s.setAttribute("data-tip",
+        st === "running" ? `rerun of '${cid}' executing now`
+      : st === "queued"  ? `'${cid}' queued for rerun`
+                         : `rerun only '${cid}' on ${curModel}`);
+      s.onclick = st ? null : (ev => { ev.preventDefault(); ev.stopPropagation(); rerunCase(cid); });
+    }
+    const st = testState();
+    rerunBtn.disabled = !!st;
+    rerunBtn.replaceChildren(...[
+      st ? el("span", { class: "run-dot " + st }, "● ") : null,
+      st === "running" ? "rerunning…" : st === "queued" ? "queued" : "▶ rerun",
+    ].filter(Boolean));
+  }
+
+  async function refreshRunState() {
+    const d = await api.get("/api/runs?limit=100").catch(() => null);
+    if (d) activeRuns = (d.runs || [])
+      .filter(r => r.status === "queued" || r.status === "running")
+      .map(r => ({ model: r.model, status: r.status,
+                   tests: JSON.parse(r.test_ids_json || "[]"),
+                   cases: JSON.parse(r.options_json || "{}").cases || null }));
+    paintRunState();
+    const now = !!testState() || Object.keys(caseInd).some(cid => caseState(cid));
+    if (prevActive && !now) renderFor(curModel);  // a rerun just finished — pull fresh scores
+    prevActive = now;
+  }
+  const poll = setInterval(refreshRunState, 4000);
 
   // spec cases — fetched once, reused across model switches
   const detP = t?.id ? api.get("/api/tests/" + encodeURIComponent(t.id)).catch(() => null) : Promise.resolve(null);
@@ -240,22 +342,35 @@ async function cellModal(m, t, cell, lbModels) {
 
     casesBox.innerHTML = "";
     casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "loading cases…"));
-    const [det, run] = await Promise.all([
+    const [det, cellData] = await Promise.all([
       detP,
-      c?.run_id ? api.get("/api/runs/" + c.run_id).catch(() => null) : null,
+      api.get(`/api/cell?model=${encodeURIComponent(name)}&test=${encodeURIComponent(t?.id || "")}`).catch(() => null),
     ]);
     if (curModel !== name) return; // switched models while loading — drop stale paint
+    if (!chipsRow.querySelector(".ctx-chip")) {
+      const d = det?.defaults || {};
+      const effCtx = t?.runner === "opencode" ? Math.max(d.num_ctx || 0, 262144) : d.num_ctx;
+      chipsRow.append(
+        effCtx ? el("span", { class: "chip ctx-chip",
+          "data-tip": `context cap — spec default ${d.num_ctx ?? "?"}` +
+            (t?.runner === "opencode" && effCtx !== d.num_ctx ? `, floored to ${effCtx} for the opencode agent loop` : "") +
+            " (overridable per launch)" }, `ctx ${effCtx}`) : null,
+        d.timeout_s ? el("span", { class: "chip ctx-chip", "data-tip": `default case timeout = ${d.timeout_s}s` }, `⏱ ${fmtDur(d.timeout_s)}`) : null);
+    }
     const results = {};
-    (run?.cases || []).filter(x => x.test_id === t?.id).forEach(x => results[x.case_id] = x);
+    (cellData?.cases || []).forEach(x => results[x.case_id] = x);
     // repaint the score box from the fresh run data — the leaderboard cell is
     // a snapshot and a human override just saved would otherwise look lost
     if (c && Object.keys(results).length) {
       const vals = Object.values(results);
-      const scored = vals.filter(x => (x.score_human ?? x.score_auto) != null);
+      const scored = vals.filter(x => ["error", "timeout"].includes(x.status)
+                                      || (x.score_human ?? x.score_auto) != null);
       paintScore({ ...c,
-        score: scored.length ? scored.reduce((a, x) => a + (x.score_human ?? x.score_auto), 0) / scored.length : null,
+        score: scored.length
+          ? scored.reduce((a, x) => a + (["error", "timeout"].includes(x.status) ? 0 : (x.score_human ?? x.score_auto)), 0) / scored.length
+          : null,
         n: vals.length,
-        pending: vals.filter(x => (x.score_human ?? x.score_auto) == null || x.status === "needs_review").length,
+        pending: vals.filter(x => x.status === "needs_review").length,
         n_human: vals.filter(x => x.score_human != null).length });
     }
     const specCases = det?.cases || [];
@@ -269,7 +384,7 @@ async function cellModal(m, t, cell, lbModels) {
       return;
     }
     casesBox.append(el("div", { class: "dim", style: "font-size:11px;margin:10px 0 4px" },
-      c ? `cases — expand to see prompt + ${run ? "response" : "grading info"}`
+      c ? `cases — expand to see prompt + ${cellData?.cases?.length ? "response" : "grading info"}`
         : `cases — preview · ${name} hasn't run this test`));
     ids.forEach(cid => {
       const sc = specCases.find(x => x.id === cid), r = results[cid];
@@ -284,10 +399,13 @@ async function cellModal(m, t, cell, lbModels) {
         el("span", { class: "cid" }, cid),
         r ? el("span", { class: "status " + r.status }, r.status)
           : el("span", { class: "status dim" }, "not run"),
+        r?.duration_ms ? el("span", { class: "dim", style: "font-size:10.5px" }, fmtDur(r.duration_ms / 1000)) : null,
         el("span", { class: "tail" },
           score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
           r?.score_human != null ? ovMark(r.human_note) : null,
+          sc?.timeout_s ? el("span", { class: "case-to", "data-tip": `case timeout = ${sc.timeout_s}s` }, `⏱ ${fmtDur(sc.timeout_s)}`) : null,
           r?.tps ? el("span", { class: "dim mono tps" }, `${r.tps} t/s`) : null,
+          caseInd[cid] = el("span", { class: "dim rerun-one" }, "↻"),
           el("span", { class: "dim" }, "▾"))));
       const gd = r ? JSON.parse(r.grader_detail_json || "{}") : {};
       const prompt = r?.prompt_rendered || sc?.prompt || "";
@@ -329,6 +447,7 @@ async function cellModal(m, t, cell, lbModels) {
       }
       casesBox.append(det2);
     });
+    refreshRunState();
   }
 
   modelSel.addEventListener("change", () => renderFor(modelSel.value));
@@ -603,9 +722,11 @@ async function viewDashboard() {
       orient: hq.get("orient") === "v" ? "v" : "h" };
   }
 
-  const [lb, tdata, liveModels] = await Promise.all([
+  const [lb, tdata, liveModels, pacerD] = await Promise.all([
     api.get("/api/leaderboard"), api.get("/api/tests"),
-    ollamaModels().catch(() => [])]);
+    ollamaModels().catch(() => []),
+    api.get("/api/pacer").catch(() => ({ pacer: {} }))]);
+  const pacer = pacerD.pacer || {};
   // names with results but absent from ollama — renamed or deleted upstream
   const gone = name => liveModels.length > 0 && !liveModels.includes(name);
   const goneMark = () => el("span", { class: "gone-mark",
@@ -706,6 +827,24 @@ async function viewDashboard() {
     return { catAvg, overall, anyHuman };
   };
 
+  // Timetrial column — projected lap over the visible tests: the model's real
+  // wall-clock where it ran a test, the field median where it didn't (~ marks
+  // rows containing estimates — keeps laps comparable across coverage gaps)
+  let curCols = [];
+  const projMed = tid => Object.values(pacer[tid] || {})[0] || 0;
+  const modelLap = m => {
+    let s = 0, est = 0;
+    for (const ct of curCols) {
+      const v = m.tests[ct.id]?.time_ms;
+      if (v != null) s += v;
+      else { est++; s += projMed(ct.id); }
+    }
+    return s ? { ms: s, est } : null;
+  };
+  const lapTip = l => l.est
+    ? `projected lap — ${plural(l.est, "test")} estimated from the field median so laps stay comparable across models with different coverage · click for the Timetrial tab`
+    : "Timetrial — total case wall-clock over visible tests · click for the speed tab";
+
   // sortable columns: key → value extractor for a model row
   const paramSize = m => {
     const ps = m.meta?.parameter_size || "";
@@ -719,6 +858,7 @@ async function viewDashboard() {
     if (key === "tps") return m.perf?.avg_tps ?? null;
     if (key === "ttft") return m.perf?.avg_ttft_s ?? null;
     if (key === "overall") return agg(m).overall;
+    if (key === "time") return modelLap(m)?.ms ?? null;
     return m.tests[key]?.score ?? null; // test columns
   };
 
@@ -732,6 +872,7 @@ async function viewDashboard() {
       const t = tests.find(x => x.id === tid);
       if (testMatches(t, lbFilter.sel, lbFilter.q)) { visibleIds.add(tid); colTests.push({ id: tid, cat: c }); }
     }));
+    curCols = colTests;
     const nVis = colTests.length;
     const visModels = lbFilter.models === null
       ? lb.models : lb.models.filter(m => lbFilter.models.has(m.model));
@@ -751,12 +892,12 @@ async function viewDashboard() {
   // ================================================== horizontal: models as rows
   function renderHorizontal(colTests, visModels) {
     // a vertical-mode sort key (a model name or "test") is meaningless here — reset
-    const sortable = new Set(["model", "quant", "params", "tps", "ttft", "overall", ...colTests.map(ct => ct.id)]);
+    const sortable = new Set(["model", "quant", "params", "tps", "ttft", "overall", "time", ...colTests.map(ct => ct.id)]);
     if (!sortable.has(lbSort.key)) lbSort = { key: "overall", dir: -1 };
     const cols = [
       { key: "model", label: "model" },
       { key: "quant", label: "quant", cls: "hide-sm" },
-      { key: "params", label: "params", cls: "num hide-sm" },
+      { key: "params", label: "params", cls: "num hide-sm", title: "total parameters reported by ollama — can differ from the size in the tag name" },
       { key: "tps", label: "t/s", cls: "num hide-sm", title: "mean tokens/second (eval speed)" },
       { key: "ttft", label: "ttft s", cls: "num hide-sm", title: "mean time to first token, seconds" },
       { key: "overall", label: "overall", cls: "num", title: "mean of category means over visible tests" },
@@ -766,6 +907,7 @@ async function viewDashboard() {
         return { key: ct.id, cls: "num", title: ct.id + (lab ? " · " + lab : ""),
                  label: ct.id.replace(/^(en|pl|agentic)-/, "") };
       }),
+      { key: "time", label: "⏱", cls: "num", title: "Timetrial — total case wall-clock over visible tests · click a cell for the speed tab" },
     ];
 
     const tbl = el("table");
@@ -777,6 +919,7 @@ async function viewDashboard() {
       lastCat = ct.cat; span = 1;
     });
     if (lastCat !== null) catRow.append(el("th", { colspan: span }, lastCat));
+    catRow.append(el("th"));   // the ⏱ column has no category — keep cell for alignment
 
     const headRow = el("tr");
     const arrows = {};
@@ -817,8 +960,7 @@ async function viewDashboard() {
         const { overall, anyHuman } = agg(m);
         const tr = el("tr", null,
           el("td", null, el("span", { class: "model-name" }, m.model),
-            gone(m.model) ? goneMark() : null,
-            m.perf?.timeouts ? el("span", { class: "chip", "data-tip": `${plural(m.perf.timeouts, "timed-out case")}` }, ` ${m.perf.timeouts}⏱`) : null),
+            gone(m.model) ? goneMark() : null),
           el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
@@ -829,11 +971,19 @@ async function viewDashboard() {
           colTests.map(ct => {
             const cell = m.tests[ct.id];
             const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
-            if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human));
+            if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human, cell.n_failed));
             else td.append(el("span", { class: "dim" }, "–"));
             td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
             return td;
-          }));
+          }),
+          (() => {
+            const l = modelLap(m);
+            const td = el("td", { class: "num dim mono lb-cell",
+              "data-tip": l ? lapTip(l) : "no timing data" },
+              l ? (l.est ? "~" : "") + fmtDur(l.ms / 1000) : "–");
+            td.onclick = e => { e.stopPropagation(); location.hash = "#/timetrial"; };
+            return td;
+          })());
         tr.style.cursor = "pointer";
         tr.dataset.tip = "click to spotlight this model in the vertical view";
         tr.onclick = () => {
@@ -937,13 +1087,22 @@ async function viewDashboard() {
             models.map(m => {
               const cell = m.tests[tid];
               const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
-              if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human));
+              if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human, cell.n_failed));
               else td.append(el("span", { class: "dim" }, "–"));
               td.onclick = e => { e.stopPropagation(); cellModal(m, t, cell, lb.models); };
               return td;
             })));
         });
       });
+      // Timetrial row — projected lap over visible tests (~ = median estimates)
+      tbody.append(el("tr", { class: "vcat-head" },
+        el("th", null, "⏱ time"),
+        models.map(m => {
+          const l = modelLap(m);
+          return el("td", { class: "num dim mono",
+            "data-tip": l ? lapTip(l) : "no timing data" },
+            l ? (l.est ? "~" : "") + fmtDur(l.ms / 1000) : "–");
+        })));
     }
     tblBox.append(el("div", { class: "card table-scroll" }, tbl));
     paintArrows();
@@ -1044,7 +1203,7 @@ async function viewTestDetail(id) {
                        "data-tip": "builtin test — can't be edited via UI; copy its YAML into '+ New test' (new id) to fork it" }, "edit"),
     s.user_test
       ? el("button", { class: "danger", type: "button", onclick: async () => {
-          if (!confirm(`Delete test '${s.id}'? The YAML file will be removed.`)) return;
+          if (!await confirmBox(`Delete test '${s.id}'? The YAML file will be removed.`, { danger: true, ok: "delete" })) return;
           try { await api.del("/api/tests/" + encodeURIComponent(s.id)); toast("test deleted"); location.hash = "#/tests"; }
           catch (e) { toast(e.message, "err"); }
         } }, "delete")
@@ -1080,7 +1239,7 @@ async function viewTestDetail(id) {
   });
 
   app.append(el("h2", null, "yaml source"));
-  app.append(el("pre", { class: "mono" }, t.yaml));
+  app.append(yamlEl(t.yaml || ""));
 }
 
 // ---------------------------------------------------------- new test wizard
@@ -1128,7 +1287,7 @@ function viewTestNew(editId) {
     const f = fileInp.files[0];
     if (!f) return;
     const rd = new FileReader();
-    rd.onload = () => { yamlTA.value = String(rd.result); loadIntoForm(); };
+    rd.onload = () => { yamlTA.value = String(rd.result); loadIntoForm(); syncYaml(); };
     rd.readAsText(f);
     fileInp.value = "";
   });
@@ -1201,10 +1360,17 @@ function viewTestNew(editId) {
 
   // right: yaml preview + validate + load + save + discard
   const yamlTA = el("textarea", { class: "yaml-preview", spellcheck: "false" });
+  const yamlUnder = el("pre", { class: "yaml-under", "aria-hidden": "true" });
+  const yamlWrap = el("div", { class: "yaml-edit" }, yamlUnder, yamlTA);
+  const syncYaml = () => {
+    yamlUnder.innerHTML = yamlHl(yamlTA.value) + "\n";
+    yamlUnder.scrollTop = yamlTA.scrollTop;
+    yamlUnder.scrollLeft = yamlTA.scrollLeft;
+  };
   const statusBox = el("div");
   right.append(
     el("h2", { style: "margin-top:0" }, "YAML — edit directly, paste agent output here, or edit via the form"),
-    yamlTA,
+    yamlWrap,
     el("div", { class: "btn-row" },
       el("button", { type: "button", onclick: validateYAML }, "validate"),
       el("button", { type: "button", onclick: loadIntoForm }, "⟲ load into form"),
@@ -1215,10 +1381,14 @@ function viewTestNew(editId) {
   grid.append(agentCard, left, right);
   app.append(grid);
 
-  yamlTA.addEventListener("input", () => dirty = true);
+  yamlTA.addEventListener("input", () => { dirty = true; syncYaml(); });
+  yamlTA.addEventListener("scroll", () => {
+    yamlUnder.scrollTop = yamlTA.scrollTop;
+    yamlUnder.scrollLeft = yamlTA.scrollLeft;
+  });
 
-  function discard() {
-    if (confirm(editId ? "Discard changes? Nothing will be saved." : "Discard this test? Nothing will be saved."))
+  async function discard() {
+    if (await confirmBox(editId ? "Discard changes? Nothing will be saved." : "Discard this test? Nothing will be saved.", { danger: true, ok: "discard" }))
       location.hash = editId ? "#/test/" + editId : "#/tests";
   }
 
@@ -1379,6 +1549,7 @@ function viewTestNew(editId) {
     const m = collectMeta();
     const cases = $$(".case-editor", casesBox).map(b => b._collect());
     yamlTA.value = toYAML({ ...extraTop, ...m, cases });
+    syncYaml();
   }
 
   // paste agent YAML → validate → hydrate the form. Complex cases stay raw.
@@ -1473,6 +1644,7 @@ function viewTestNew(editId) {
   if (editId) {
     api.get("/api/tests/" + encodeURIComponent(editId)).then(r => {
       yamlTA.value = r.yaml;
+      syncYaml();
       loadIntoForm();
     }).catch(e => toast(e.message, "err"));
   } else {
@@ -1570,11 +1742,14 @@ async function viewLaunch() {
         el("div", { class: "model-row" },
           el("label", { class: "mrow-hit" }, cb,
             el("span", { class: "mrow-main" },
-              el("span", { class: "mname", "data-tip": m.name }, m.name),
+              el("span", { class: "mname" }, m.name),
               el("span", { class: "mmeta" },
                 el("span", { class: "chip" }, m.quant || "?"),
-                el("span", { class: "chip" }, m.parameter_size || "?"),
-                el("span", { class: "chip" }, m.size_gb + "GB")))),
+                el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name (marketing vs measured)" }, m.parameter_size || "?"),
+                el("span", { class: "chip", "data-tip": "on-disk size of the quantized weights — VRAM use grows with context length" }, m.size_gb + "GB"),
+                m.aliases?.length ? el("span", { class: "chip dim",
+                  "data-tip": "same weights — results group under this name: " + m.aliases.join(", ") },
+                  "⧉ " + m.aliases.length + " tag" + (m.aliases.length > 1 ? "s" : "")) : null))),
           del),
         warn);
       del.onclick = e => {
@@ -1617,9 +1792,9 @@ async function viewLaunch() {
     missBox.innerHTML = "";
     missBox.className = list.length ? "pick-group" : "";
     if (!list.length) return;
-    missBox.append(el("h4", null, "results without a model ",
-      el("span", { class: "dim", style: "font-weight:400;font-size:10px" },
-        "renamed or deleted in ollama — relink the history or archive it")));
+    missBox.append(el("h4", null, "results without a model"),
+      el("div", { class: "dim", style: "font-size:10.5px;margin:0 0 8px" },
+        "renamed or deleted in ollama — relink the history or archive it"));
     list.forEach(x => {
       const sel = el("select", { class: "miss-sel" },
         models.map(m => el("option", { value: m.name }, m.name)));
@@ -1628,7 +1803,8 @@ async function viewLaunch() {
         ? el("span", { class: "gone-mark",
             "data-tip": `suggested — ${x.suggest_reason}` }, "≈")
         : null;
-      const relink = el("a", { href: "#", onclick: async e => {
+      const relink = el("a", { href: "#", class: "btn", "data-tip": "move this name's run history onto the selected tag",
+        style: "padding:4px 10px;min-height:0;font-size:11px", onclick: async e => {
         e.preventDefault();
         if (!sel.value) return;
         try {
@@ -1651,7 +1827,7 @@ async function viewLaunch() {
         el("span", { class: "mono", "data-tip": x.name }, x.name),
         el("span", { class: "dim miss-meta" },
           `${plural(x.n_runs, "run")} · last ${(x.last_run || "").slice(0, 10)}`),
-        el("span", { class: "miss-ctl" }, sel, sugMark, relink, arch)));
+        el("span", { class: "miss-ctl" }, relink, sugMark, sel, arch)));
     });
   }
   paintMissing(missing || []);
@@ -1887,7 +2063,7 @@ const runsVal = (r, key) => {
 async function viewRuns() {
   setActiveNav("runs");
   app.innerHTML = "";
-  const { runs } = await api.get("/api/runs");
+  const { runs } = await api.get("/api/runs?limit=5000");
   app.append(el("div", { class: "page-head" }, el("h1", null, "Runs")));
   const tbl = el("table");
   const arrows = {};
@@ -1897,6 +2073,15 @@ async function viewRuns() {
     { key: "tests", label: "tests" }, { key: "created", label: "created" },
   ];
   const tb = el("tbody");
+  const card = el("div", { class: "card table-scroll" }, tbl);
+  // big run histories: the whole list is fetched and sorted client-side over
+  // the FULL set, but only `shown` rows get DOM nodes — a sentinel row grows
+  // the window as it scrolls into view (newest first, so truncation bites last)
+  let shown = 150;
+  const BATCH = 150;
+  const grow = new IntersectionObserver(es => {
+    if (es.some(e => e.isIntersecting)) { shown += BATCH; renderRows(); }
+  });
   function paintArrows() {
     for (const [k, { th, a }] of Object.entries(arrows)) {
       const on = runsSort.key === k;
@@ -1911,7 +2096,9 @@ async function viewRuns() {
     th.onclick = () => {
       if (runsSort.key === c.key) runsSort.dir *= -1;
       else runsSort = { key: c.key, dir: c.key === "model" || c.key === "status" ? 1 : -1 };
+      shown = 150;               // new sort = new reading — start at the top
       paintArrows(); renderRows();
+      card.scrollTop = 0;
     };
     return th;
   }))));
@@ -1928,19 +2115,21 @@ async function viewRuns() {
       s ? el("span", { class: "live-cur" }, ` ▶ ${s.cur} +${s.tok}tok`) : null);
   }
   function refreshRuns() {
-    api.get("/api/runs").then(d => { runs.length = 0; runs.push(...d.runs); renderRows(); }).catch(() => {});
+    api.get("/api/runs?limit=5000").then(d => { runs.length = 0; runs.push(...d.runs); renderRows(); }).catch(() => {});
   }
   function renderRows() {
     tb.innerHTML = "";
     for (const k of Object.keys(rowRefs)) delete rowRefs[k];
-    runs.slice().sort((a, b) => {
+    const sorted = runs.slice().sort((a, b) => {
       const av = runsVal(a, runsSort.key), bv = runsVal(b, runsSort.key);
       if (av == null && bv == null) return (b.created_at || "").localeCompare(a.created_at || "");
       if (av == null) return 1;
       if (bv == null) return -1;
       const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
       return runsSort.dir * d || (b.created_at || "").localeCompare(a.created_at || "");
-    }).forEach(r => {
+    });
+    grow.disconnect();
+    sorted.slice(0, shown).forEach(r => {
       const statTd = el("td", null, el("span", { class: "status " + r.status }, r.status));
       const progTd = el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`);
       rowRefs[r.id] = { prog: progTd, stat: statTd };
@@ -1955,9 +2144,15 @@ async function viewRuns() {
       tb.append(tr);
       if (live[r.id]) paintLive(r.id);
     });
+    if (sorted.length > shown) {
+      const sent = el("tr", { class: "more-sent" },
+        el("td", { colspan: cols.length }, `${sorted.length - shown} more runs — scroll to load`));
+      tb.append(sent);
+      grow.observe(sent);
+    }
   }
   tbl.append(tb);
-  app.append(el("div", { class: "card table-scroll" }, tbl));
+  app.append(card);
   paintArrows();
   renderRows();
 
@@ -1984,7 +2179,7 @@ async function viewRuns() {
     }
   };
   busListeners.add(listener);
-  routeCleanup = () => busListeners.delete(listener);
+  routeCleanup = () => { busListeners.delete(listener); grow.disconnect(); };
 }
 
 // ---------------------------------------------------------- run detail (live)
@@ -2021,6 +2216,44 @@ async function viewRunDetail(id, query) {
   };
   const progLabel = el("span", { class: "tps" }, `${r.n_done}/${plural(r.n_cases, "case")}`);
   const liveScore = el("span", { class: "mono tps", style: "margin-left:auto" });
+
+  // --- supervisor timing: run elapsed, ETA, per-case live timer -----------
+  const fmtDur = s => s == null ? "–"
+    : s < 60 ? `${s | 0}s`
+    : s < 3600 ? `${s / 60 | 0}m${String(s % 60 | 0).padStart(2, "0")}s`
+    : `${(s / 3600).toFixed(1)}h`;
+  const t0run = r.started_at ? Date.parse(r.started_at) : null;
+  const elapsedEl = el("span", { class: "dim mono" });
+  let caseStartAt = null, caseStartKey = null, curStatus = r.status;
+  const doneDurSum = cs =>
+    cs.reduce((a, c) => a + (c.status !== "running" && c.status !== "pending"
+      ? c.duration_ms || 0 : 0), 0);
+  function estCaseElapsed(cs) {
+    const rc = cs.find(c => c.status === "running");
+    if (!rc) return null;
+    const key = `${rc.test_id}/${rc.case_id}`;
+    if (key === caseStartKey && caseStartAt) return (Date.now() - caseStartAt) / 1000;
+    caseStartKey = key;
+    // page opened mid-case: approximate start = run start + completed durations
+    caseStartAt = t0run != null ? t0run + doneDurSum(cs) : Date.now();
+    return (Date.now() - caseStartAt) / 1000;
+  }
+  function tickTimes() {
+    if (t0run != null) {
+      const el_ = (Date.now() - t0run) / 1000;
+      const done = cases.filter(c => c.duration_ms != null);
+      let s = `⏱ ${fmtDur(el_)}`;
+      if ((curStatus === "running" || curStatus === "queued") && done.length) {
+        const mean = done.reduce((a, c) => a + c.duration_ms, 0) / done.length;
+        s += ` · ETA ~${fmtDur(mean * (cases.length - done.length) / 1000)}`;
+      }
+      elapsedEl.textContent = s;
+    }
+    if (liveCaseKey && caseCards[liveCaseKey]?._timerEl)
+      caseCards[liveCaseKey]._timerEl.textContent =
+        `⏱ ${fmtDur(estCaseElapsed(cases))}`;
+  }
+  const uiTimer = setInterval(tickTimes, 1000);
   function paintLiveScore(cs) {
     // 'scored' = final verdicts only — needs_review cases carry a provisional
     // score_auto but no verdict yet, so they must not count
@@ -2058,14 +2291,14 @@ async function viewRunDetail(id, query) {
   app.append(el("div", { class: "card run-prog" },
     el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
       el("span", { class: "chip" }, "quant: " + (meta.quantization_level || "?")),
-      el("span", { class: "chip" }, "params: " + (meta.parameter_size || "?")),
+      el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name" }, "params: " + (meta.parameter_size || "?")),
       el("span", { class: "chip" }, "family: " + (meta.family || "?")),
       el("span", { class: "chip", title: meta.digest }, "digest: " + String(meta.digest || "?").slice(0, 12)),
       el("span", { class: "chip" }, "ollama " + (meta.ollama_version || "?")),
       el("span", { class: "chip" }, r.hardware || "")),
     el("div", { class: "progress-wrap" }, progress),
     el("div", { class: "dim mono", style: "display:flex;gap:8px;align-items:baseline" },
-      spinEl, progLabel, liveEl, liveScore)));
+      spinEl, progLabel, liveEl, elapsedEl, liveScore)));
 
   const caseCards = {};
   const listBox = el("div");
@@ -2097,6 +2330,17 @@ async function viewRunDetail(id, query) {
         score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
         c.score_human != null ? ovMark(c.human_note) : null,
         c.tps ? el("span", { class: "dim mono tps" }, `${c.tps} t/s`) : null,
+        c.done_reason && c.done_reason !== "stop"
+          ? el("span", { class: "dim mono tps s-bad", title: "generation stopped early — answer may be truncated/empty" },
+              `ctx:${c.done_reason}`)
+          : null,
+        c.status === "running"
+          ? (card._timerEl = el("span", { class: "dim mono tps" },
+              `⏱ ${fmtDur(estCaseElapsed(cases))}`))
+          : (card._timerEl = null,
+             c.duration_ms != null
+               ? el("span", { class: "dim mono tps" }, fmtDur(c.duration_ms / 1000))
+               : null),
         el("span", { class: "dim" }, "▾")));
 
     const body = card._body;
@@ -2116,10 +2360,14 @@ async function viewRunDetail(id, query) {
     };
     body.append(
       el("label", null, "prompt"), el("pre", null, c.prompt_rendered),
+      c.thinking ? el("details", null,
+        el("summary", { class: "dim" }, `thinking (${c.thinking.length} chars)`),
+        el("pre", { class: "response-box" }, c.thinking)) : null,
       el("label", null, "response"), card._resp,
       el("div", { class: "kv" },
         el("dt", null, "timing"), el("dd", { class: "mono" },
-          `ttft ${c.ttft_ms ?? "–"}ms · ${c.duration_ms ?? "–"}ms total · ${c.tps ?? "–"} tok/s · ${c.eval_tokens ?? "–"} tok`),
+          `ttft ${c.ttft_ms ?? "–"}ms · ${c.duration_ms ?? "–"}ms total · ${c.tps ?? "–"} tok/s · ${c.eval_tokens ?? "–"} tok` +
+          (c.done_reason ? ` · done:${c.done_reason}` : "")),
         el("dt", null, "scores"), el("dd", { class: "mono" }, `auto ${fmtScore(c.score_auto)} · human ${fmtScore(c.score_human)}`),
         c.error ? [el("dt", null, "error"), el("dd", { class: "s-bad mono" }, c.error)] : null,
         el("dt", null, "grader"), el("dd", null, el("pre", { style: "margin:0;max-height:200px" }, JSON.stringify(gd, null, 2)))),
@@ -2145,6 +2393,7 @@ async function viewRunDetail(id, query) {
     api.get("/api/runs/" + id).then(d => {
       d.cases.forEach(renderCase);
       cases = d.cases;
+      curStatus = d.run.status;
       statusEl.className = "status " + d.run.status;
       statusEl.textContent = d.run.status;
       syncAbort(d.run.status);
@@ -2171,6 +2420,7 @@ async function viewRunDetail(id, query) {
     if (ev.run_id !== id) return;
     if (ev.type === "case_start") {
       liveCaseKey = `${ev.test_id}/${ev.case_id}`;
+      caseStartAt = Date.now(); caseStartKey = liveCaseKey;
       liveEl.textContent = `▶ ${liveCaseKey}`;
       refreshRun();
     }
@@ -2185,7 +2435,7 @@ async function viewRunDetail(id, query) {
     else if (ev.type === "run_done") { setSpin(false); liveEl.textContent = ""; refreshRun(); busListeners.delete(listener); }
   };
   busListeners.add(listener);
-  routeCleanup = () => { setSpin(false); busListeners.delete(listener); };
+  routeCleanup = () => { setSpin(false); clearInterval(uiTimer); busListeners.delete(listener); };
 }
 
 // ---------------------------------------------------------- review queue
@@ -2362,6 +2612,866 @@ async function viewReview() {
   show(0);
 }
 
+// ---------------------------------------------------------- Timetrial
+// wall-clock racing: track segments are tests sized ∝ time; the bot's position
+// is real lap progress (done ms + current-case elapsed over expected total),
+// so it parks inside the test it's actually solving. Fuel = unspent cases,
+// burning away from the right end like a draining tank.
+let taSort = { key: "lap", dir: 1 };
+
+async function viewTimetrial() {
+  setActiveNav("timetrial");
+  app.innerHTML = "";
+  const [lb, testsD, pacerD, runsD] = await Promise.all([
+    api.get("/api/leaderboard"), api.get("/api/tests"),
+    api.get("/api/pacer").catch(() => ({ pacer: {} })),
+    api.get("/api/runs?limit=100").catch(() => ({ runs: [] }))]);
+  const tests = testsD.tests || [], pacer = pacerD.pacer || {};
+  const tName = id => id.replace(/^(en|pl|agentic)-/, "");
+  const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+
+  // fair race: a lap is the PROJECTED Σ wall-clock — the model's real time
+  // where it ran a test, the field median where it didn't — so every model
+  // laps the same test set and can't win on thin coverage.
+  // makeKit scopes everything to a test set: live run → the tests on track,
+  // idle → all tests ever run.
+  function makeKit(scope /* Set<tid>|null */) {
+    const timed = m => new Set(Object.entries(m.tests)
+      .filter(([tid, c]) => c.time_ms != null && (!scope || scope.has(tid)))
+      .map(([tid]) => tid));
+    // projected lap: the model's real wall-clock where it ran a test in the
+    // scope, the field median where it didn't — every model laps the SAME
+    // test set, so laps stay comparable across coverage gaps (est counts
+    // the estimated tests → rendered with ~)
+    const base = scope || new Set(lb.models.flatMap(m => [...timed(m)]));
+    const med = t => Object.values(pacer[t] || {})[0] ?? 0;
+    const lap = m => {
+      if (!base.size) return null;
+      let lap = 0, est = 0;
+      for (const t of base) {
+        const v = m.tests[t]?.time_ms;
+        if (v != null) lap += v;
+        else { est++; lap += med(t); }
+      }
+      return lap ? { lap, est, n: timed(m).size } : null;
+    };
+    const ranked = lb.models.map(m => ({ m, l: lap(m) })).filter(x => x.l)
+      .sort((a, b) => a.l.lap - b.l.lap);
+    // a model's projected lap over a test set — its real wall-clock where it
+    // ran that test, the field median elsewhere
+    const proj = (m, tids) => tids.reduce((a, t) =>
+      a + (m.tests[t]?.time_ms ?? Object.values(pacer[t] || {})[0] ?? 0), 0);
+    return {
+      timed, lap, ranked, proj,
+      leader: ranked[0] || null,
+      // rival = fastest model OTHER than the racer — the leader chased by
+      // default; when the leader itself races, the runner-up is the pace car
+      rivalFor: model => ranked.find(x => x.m.model !== model) || null,
+    };
+  }
+  const allKit = makeKit(null);
+  let kit = allKit;
+
+  // ---- track: stadium ring ---------------------------------------------------
+  const statusLine = el("div", { class: "tk-status mono" });
+  // robot head from quant_flow — antenna + ears + 3 brain dots that pulse
+  // while the racer is thinking
+  const botSvg = `<svg viewBox="-4 0 27 21" class="tk-bot">
+    <path d="M9.5 8V3.6" class="bot-ant"/><circle cx="9.5" cy="2" r="1.4" class="bot-tip"/>
+    <rect class="bot-ear" x="-2.4" y="10.4" width="2.4" height="3.4" rx="0.8"/>
+    <rect class="bot-ear" x="19" y="10.4" width="2.4" height="3.4" rx="0.8"/>
+    <rect x="0" y="8" width="19" height="11.6" rx="4.2" class="bot-head"/>
+    <circle class="bd b1" cx="4.9" cy="13.9" r="1.75"/><circle class="bd b2" cx="9.5" cy="13.9" r="1.75"/><circle class="bd b3" cx="14.1" cy="13.9" r="1.75"/>
+  </svg>`;
+
+  // squashed donut: two straights + semicircle caps, one start/finish line.
+  // Segments are dashes along a single closed path — arc ∝ test wall-clock.
+  // The viewBox hugs the path — bot/segment labels that spill past the edge
+  // just paint into the surrounding dark space (overflow: visible).
+  const CX = 500, CY = 120, TM = 46, TR = (240 - 2 * TM) / 2;
+  const VBX = -64, VBY = 20, VBW = 1128, VBH = 202;
+  const trackD = `M ${TM} ${TM} H ${1000 - TM} A ${TR} ${TR} 0 0 1 ${1000 - TM} ${240 - TM} H ${TM} A ${TR} ${TR} 0 0 1 ${TM} ${TM} Z`;
+  const sEl = (tag, attrs, ...kids) => {
+    const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
+    kids.flat(9).forEach(k => n.append(k));
+    return n;
+  };
+  const segG = sEl("g"), finG = sEl("g"), labG = sEl("g");
+  const measure = sEl("path", { d: trackD, fill: "none", stroke: "none" });
+  const ring = sEl("svg", { viewBox: `${VBX} ${VBY} ${VBW} ${VBH}`, preserveAspectRatio: "none", class: "tk-svg" },
+    sEl("path", { d: trackD, class: "tk-ring-base" }), segG, finG, labG, measure);
+  const racerBox = el("div", { class: "tk-racers" });
+  const trackBox = el("div", { class: "tk-track" }, ring, racerBox);
+
+  // fuel — one gauge row per racer, each with its ⛽ icon, name, count and
+  // the test currently burning; the first row doubles as the live gauge
+  const rowsBox = el("div", { class: "tk-fuel-rows" });
+  function fuelRow(label, color) {
+    const g = el("div", { class: "gauge" });
+    const n = el("span", { class: "tk-fuel-n mono" });
+    const bw = el("span", { class: "tk-fuel-bw",
+      style: color ? `color:${color}` : "" });
+    const bx = el("span");
+    const ico = el("span", { class: "tk-fuel-ico",
+      style: color ? `color:${color}` : "",
+      html: `<svg viewBox="0 0 16 16" width="10" height="10" fill="currentColor"><path fill-rule="evenodd" d="M2 1h7v13H2V1zm2 2.5v3.5h3V3.5H4z"/><path d="M9 7h3v1.5H9V7zm3.8-1.8h1.4v6.3a1 1 0 0 1-2 0V8.2h.6z"/></svg>` });
+    const bl = el("span", { class: "tk-fuel-burn mono" }, ico, " ", bw, bx);
+    const t = el("span", { class: "tk-fuel-t mono" });
+    const nm = el("span", { class: "tk-fuel-nm" }, label);
+    const rowEl = el("div", { class: "tk-fuel-row" },
+      el("div", { class: "tk-fuel-top" },
+        bl,
+        el("span", { class: "tk-fuel-name", "data-tip": "fuel = remaining cases (width ∝ time)",
+          style: color ? `color:${color}` : "" }, nm, t)),
+      el("div", { class: "tk-fuel-line" }, g, n));
+    return { el: rowEl, g, n, bl, bw, bx, ico, nm, t };
+  }
+  // (re)color a strip — live rows take the live bot's color, replay rows
+  // their racer color; "" resets to the amber default
+  function fuelColor(f, color) {
+    f.el.querySelector(".tk-fuel-name").style.color = color || "";
+    f.bw.style.color = color || "";
+    f.ico.style.color = color || "";
+  }
+  function paintBurn(f, word, name) {
+    f.bw.textContent = word || "";
+    f.bx.innerHTML = "";
+    if (name) appx(f.bx, name);
+  }
+  const mainFuel = fuelRow("");
+  rowsBox.append(mainFuel.el);
+  const fuelBox = el("div", { class: "tk-fuel" }, rowsBox);
+  const fuelCard = el("div", { class: "card tk-card tk-fuelcard",
+    style: "display:none" }, fuelBox);
+  app.append(el("div", { class: "tk-bleed" }, trackBox));   // full-bleed ring
+  app.append(fuelCard);   // hidden until a race or replay is running
+
+  function makeBot(cls) {
+    const lab = el("span", { class: "tk-cartlab" + (cls ? " " + cls : "") });
+    const wrap = el("div", { class: "tk-botw", html: botSvg });
+    const div = el("div", { class: "tk-cart" + (cls ? " " + cls : "") }, wrap, lab);
+    racerBox.append(div);
+    return { div, lab, wrap };
+  }
+  const mainBot = makeBot();
+  // bots/rows spawned for multi-replay get class "x" so the next race clears them
+  function clearExtras() {
+    racerBox.querySelectorAll(".tk-cart.x").forEach(e => e.remove());
+    rowsBox.querySelectorAll(".tk-fuel-row.x").forEach(e => e.remove());
+    liveExtras.clear();
+    mainFuel.el.style.display = "";
+  }
+
+  let ringLen = 0, trackSig = "";
+  function paintTrack(segs) {
+    const sig = segs.map(s => s.id + ":" + s.ms).join();
+    if (sig === trackSig) return;   // same lap shape — SVG already drawn
+    trackSig = sig;
+    segG.innerHTML = ""; labG.innerHTML = ""; finG.innerHTML = "";
+    ringLen = measure.getTotalLength();
+    const total = segs.reduce((a, s) => a + s.ms, 0) || 1;
+    let cum = 0;
+    segs.forEach(s => {
+      const len = s.ms / total * ringLen;
+      segG.append(sEl("path", { d: trackD, class: "tk-seg",
+        style: `stroke:hsl(${hue(s.id)} 42% 34%);stroke-dasharray:${len} ${ringLen};stroke-dashoffset:${-cum}` }));
+      const lab = tName(s.id), lw = lab.length * 6.6 + 8;
+      if (len > lw) {
+        const pt = measure.getPointAtLength(cum + len / 2);
+        labG.append(sEl("text", { class: "tk-seglab",
+          x: Math.min(Math.max(pt.x, VBX + lw / 2), VBX + VBW - lw / 2), y: pt.y }, lab));
+      }
+      cum += len;
+    });
+    // start/finish — checkered band across the track at path start
+    const cell = 5, g = sEl("g", { transform: `translate(${TM - 5},${TM - 10})` });
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 2; c++)
+      g.append(sEl("rect", { x: c * cell, y: r * cell, width: cell, height: cell,
+        fill: (r + c) % 2 ? "#e6e6e6" : "#14161c" }));
+    finG.append(g);
+  }
+  function ringPt(pos, lane) {
+    const at = Math.min(1, Math.max(0, pos)) * ringLen;
+    const pt = measure.getPointAtLength(at);
+    let nx = pt.x - CX, ny = pt.y - CY;
+    const l = Math.hypot(nx, ny) || 1;
+    const sx = ring.clientWidth / VBW, sy = ring.clientHeight / VBH;
+    const x = (pt.x + nx / l * (lane || 0) * 15 - VBX) * sx;
+    const y = (pt.y + ny / l * (lane || 0) * 15 - VBY) * sy;
+    // heading = tangent of travel — the bot banks into corners, flips to stay
+    // upright on the return straight, and its jet trail always points behind
+    const p2 = measure.getPointAtLength(Math.min(ringLen, at + 8));
+    const ang = Math.atan2((p2.y - pt.y) * sy, (p2.x - pt.x) * sx) * 180 / Math.PI;
+    return [x, y, ang];
+  }
+  function paintBot(b, pos, name, thinking, isLeader, lane, live) {
+    b.div.style.display = pos == null ? "none" : "";
+    b.div.classList.toggle("think", !!thinking);
+    if (pos == null) return;
+    const [x, y, ang] = ringPt(pos, lane);
+    b.div.style.left = x.toFixed(1) + "px";
+    b.div.style.top = y.toFixed(1) + "px";
+    b.div.classList.toggle("lab-below", (lane || 0) < -0.4);
+    // heading left → mirror the bot instead of letting it ride upside-down.
+    // Two traps: the angle must be unwrapped so heading never jumps ±360°,
+    // and the flip frame itself must not animate — rotate(89°) →
+    // rotate(-89°) scaleX(-1) would otherwise spin ~180° mid-corner
+    const flip = Math.cos(ang * Math.PI / 180) < 0;
+    let show = ang;
+    if (b.ang != null)
+      show = b.ang + (((ang - b.ang) % 360 + 540) % 360 - 180);
+    b.ang = show;
+    if (b.flip !== flip) { b.wrap.style.transition = "none"; b.flip = flip; }
+    else if (b.wrap.style.transition) b.wrap.style.transition = "";
+    b.wrap.style.transform = flip
+      ? `rotate(${(show - 180).toFixed(1)}deg) scaleX(-1)`
+      : `rotate(${show.toFixed(1)}deg)`;
+    b.lab.innerHTML = "";
+    if (name) appx(b.lab, isLeader ? "🏆 " : null,
+      live ? [el("span", { class: "live-dot" }, "●"), " live "] : null, name);
+  }
+  const paintCart = (pos, n, t, l, live) => paintBot(mainBot, pos, n, t, l, 0, live);
+
+  // fuel ticks — reversed: remaining fuel left, spent husks right, the burn
+  // tick splits amber→husk at burnFrac so the wet edge = the bot's position.
+  // Ticks persist across frames (rebuild only on state change — no strobing).
+  const fuelStates = new WeakMap();
+  function paintTicks(g, states, caseMs, burnFrac, color) {
+    let st = fuelStates.get(g);
+    const sig = states.join();
+    if (!st || st.sig !== sig) {
+      g.innerHTML = "";
+      st = { sig, ticks: states.slice().reverse().map(() => g.appendChild(el("i"))) };
+      fuelStates.set(g, st);
+    }
+    st.ticks.forEach((tick, ri) => {
+      const i = states.length - 1 - ri;
+      const s = states[i];
+      tick.className = s === "running" ? "burn"
+                : s === "pending" || s === "queued" ? ""
+                : ["error", "timeout", "aborted"].includes(s) ? "spent dead" : "spent";
+      tick.style.flexGrow = (caseMs?.[i] ?? 1).toFixed(0);
+      const f = 100 - Math.min(1, Math.max(0, burnFrac || 0)) * 100;
+      tick.style.background =
+        s === "running"
+          ? `linear-gradient(90deg, ${color || "#f59e0b"} ${f}%, color-mix(in srgb, ${color || "#fbbf24"} 5%, transparent) ${f}%)`
+        : color && (s === "pending" || s === "queued")
+          ? `linear-gradient(180deg, ${color}, color-mix(in srgb, ${color} 72%, #000))`
+        : color && s === "spent"
+          ? `color-mix(in srgb, ${color} 9%, transparent)`
+        : "";   // dead keeps its red class tint; colorless uses amber classes
+    });
+    return states.filter(s => ["pending", "queued", "running"].includes(s)).length;
+  }
+  function paintFuel(states, names, caseMs, burnFrac, overMs, burnTid, color) {
+    const left = paintTicks(mainFuel.g, states, caseMs, burnFrac, color);
+    const remMs = states.reduce((a, s, i) => a + (caseMs?.[i] ?? 0) *
+      (s === "running" ? Math.max(0, 1 - (burnFrac || 0))
+       : ["pending", "queued"].includes(s) ? 1 : 0), 0);
+    mainFuel.n.textContent = `${left}/${states.length} · ~${fmtDur(remMs / 1000)}`;
+    const bi = states.indexOf("running");
+    paintBurn(mainFuel, bi >= 0 && names ? "burning " : "",
+      bi >= 0 && names ? [
+        el("span", { style: burnTid ? `color:hsl(${hue(burnTid)} 60% 62%)` : "" }, names[bi]),
+        overMs > 0 ? ` +${fmtDur(overMs / 1000)}` : ""] : null);
+  }
+  function paintFuelFrac(frac) {
+    fuelStates.delete(mainFuel.g);
+    mainFuel.g.innerHTML = "";
+    mainFuel.g.append(el("i", { class: "bar", style: `width:${(frac * 100).toFixed(1)}%` }));
+    mainFuel.n.textContent = `${Math.round(frac * 100)}%`;
+    paintBurn(mainFuel);
+  }
+
+  // ---- live run --------------------------------------------------------
+  let mode = "idle", liveCtx = null, replayCtx = null, livePending = null;
+  let racedSet = new Set();     // models on track in the current replay — row highlight
+  let scopeKey = "";              // which test set the leaderboard reflects
+  const lbHead = el("h2", null, "speed leaderboard — tick models, race them together");
+  const selSet = new Set();
+  // historical pace bots riding alongside a LIVE run — dimmed (.hist),
+  // positioned where each model was at the same wall-clock in its own lap
+  const liveExtras = new Map();
+  function syncLiveExtras() {
+    if (!liveCtx) {
+      liveExtras.forEach(r => { r.bot.div.remove(); r.fuel.el.remove(); });
+      liveExtras.clear(); return;
+    }
+    const want = [...selSet].filter(n => n !== liveCtx.run.model &&
+      lb.models.some(m => m.model === n));
+    [...liveExtras.keys()].forEach(n => {
+      if (want.includes(n)) return;
+      liveExtras.get(n).bot.div.remove(); liveExtras.get(n).fuel.el.remove();
+      liveExtras.delete(n);
+    });
+    want.forEach((n, i) => {
+      if (liveExtras.has(n)) return;
+      const m = lb.models.find(mm => mm.model === n);
+      const color = RACER_COLORS[(i + 1) % RACER_COLORS.length];
+      const r = { name: n, color, ownSeg: {}, total: 0, caseRows: [] };
+      liveCtx.tids.forEach(t => {
+        const ms = m.tests[t]?.time_ms ?? Object.values(pacer[t] || {})[0] ?? 60000;
+        r.ownSeg[t] = ms; r.total += ms;
+      });
+      // synthetic ticks until the real per-case fetch lands
+      r.caseRows = liveCtx.tids.map(t => ({ tid: t, name: tName(t),
+        ms: r.ownSeg[t], status: "scored" }));
+      r.bot = makeBot("x hist");
+      r.bot.div.style.setProperty("--botc", color);
+      r.bot.lab.style.color = color;
+      r.fuel = fuelRow(n, color);
+      r.fuel.el.classList.add("x", "hist");
+      rowsBox.append(r.fuel.el);
+      liveExtras.set(n, r);
+      const runId = liveCtx.run.id;
+      Promise.all(liveCtx.tids.map(tid =>
+        api.get(`/api/cell?model=${encodeURIComponent(n)}&test=${encodeURIComponent(tid)}`)
+          .catch(() => null))).then(cells => {
+        if (liveCtx?.run.id !== runId || !liveExtras.has(n)) return;
+        const real = [];
+        cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
+          { tid: liveCtx.tids[i], name: `${tName(liveCtx.tids[i])}/${c.case_id}`,
+            ms: c.duration_ms || 1000, status: c.status })));
+        if (real.length) r.caseRows = real;
+      });
+    });
+    // inner-edge lanes: just inside the stroke (half-width ≈10 units),
+    // staggered a hair so their labels don't stack
+    [...liveExtras.values()].forEach((r, i) => r.lane = -(0.55 + i * 0.35));
+    if (liveExtras.size) fuelCard.style.display = "";
+    racedSet = new Set([liveCtx.run.model, ...liveExtras.keys()]);
+    renderRows();
+  }
+  // a model ticked mid-replay joins the race on the same clock — spawned
+  // like a normal racer, synthetic fuel ticks until the cell fetch lands
+  function addRacer(name) {
+    const m = lb.models.find(mm => mm.model === name);
+    if (!m || !replayCtx) return null;
+    const used = new Set(replayCtx.racers.map(r => r.color));
+    const color = RACER_COLORS.find(c => !used.has(c)) || RACER_COLORS[0];
+    const tids = replayCtx.segs.map(s => s.id)
+      .filter(t => m.tests[t]?.time_ms != null);
+    const r = { m, name, tids, ownSeg: {}, total: 0, color };
+    tids.forEach(t => { r.ownSeg[t] = m.tests[t].time_ms; r.total += m.tests[t].time_ms; });
+    if (!r.total) return null;
+    r.isLeader = false;
+    r.bot = makeBot("x");
+    r.bot.div.style.setProperty("--botc", color);
+    r.bot.lab.style.color = color;
+    r.fuel = fuelRow(name, color);
+    r.fuel.el.classList.add("x");
+    rowsBox.append(r.fuel.el);
+    r.caseRows = tids.map(t => ({ tid: t, name: tName(t),
+      ms: m.tests[t].time_ms, status: "scored" }));
+    replayCtx.racers.push(r);
+    replayCtx.single = replayCtx.racers.length === 1;
+    replayCtx.racers.forEach((rr, i) =>
+      rr.lane = (i - (replayCtx.racers.length - 1) / 2) * 0.5);
+    Promise.all(tids.map(tid =>
+      api.get(`/api/cell?model=${encodeURIComponent(name)}&test=${encodeURIComponent(tid)}`)
+        .catch(() => null))).then(cells => {
+      if (!replayCtx?.racers.includes(r)) return;
+      const real = [];
+      cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
+        { tid: tids[i], name: `${tName(tids[i])}/${c.case_id}`,
+          ms: c.duration_ms || 1000, status: c.status })));
+      if (real.length) r.caseRows = real;
+    });
+    return r;
+  }
+  // tick/untick mid-race: live → add/remove a pace bot; replay → add/hide
+  function syncRacers(name) {
+    if (mode === "live") { syncLiveExtras(); return; }
+    if (mode !== "replay" && mode !== "done") return;
+    let r = replayCtx?.racers.find(r => r.name === name);
+    if (!r) {
+      if (mode !== "replay" || !selSet.has(name)) return;
+      r = addRacer(name);       // joins the field mid-race
+      if (!r) return;
+    }
+    r.hidden = !selSet.has(name);
+    r.bot.div.style.display = r.hidden ? "none" : "";
+    r.fuel.el.style.display = r.hidden ? "none" : "";
+    r.hidden ? racedSet.delete(name) : racedSet.add(name);
+    // nobody left on track → the replay is over
+    if (!replayCtx.racers.some(r => !r.hidden)) { stopReplay(); return; }
+    if (mode === "replay") {
+      const n = replayCtx.racers.filter(r => !r.hidden).length;
+      statusLine.textContent = `racing ${n} model${n > 1 ? "s" : ""}`;
+    }
+  }
+  const replayBtn = el("button", { class: "btn primary", disabled: true, onclick: () => {
+    if (mode === "replay") stopReplay();
+    else startReplay([...selSet]
+      .map(n => lb.models.find(m => m.model === n)).filter(Boolean));
+  } });
+  const lbHeadRow = el("div", { class: "tk-lbhead" }, lbHead, statusLine, replayBtn);
+  function paintBtn() {
+    const racing = mode === "replay", live = mode === "live";
+    replayBtn.textContent = racing ? "■ stop the replay"
+      : live ? "● live — replay locked"
+      : selSet.size ? `▶ replay selected (${selSet.size})` : "▶ replay selected";
+    replayBtn.className = racing ? "btn danger" : "btn primary";
+    replayBtn.disabled = live || (!racing && !selSet.size);
+  }
+  paintBtn();
+  if (window.__ttKeyH) document.removeEventListener("keydown", window.__ttKeyH);
+  window.__ttKeyH = e => {
+    if (e.key !== "Enter" || !trackBox.isConnected) return;
+    const t = e.target;
+    // skip real text fields, and buttons — a focused button fires its own
+    // click on Enter, so handling it here too would double-trigger
+    if (t && (t.tagName === "TEXTAREA" || t.tagName === "SELECT" ||
+        t.isContentEditable || t.tagName === "BUTTON" ||
+        (t.tagName === "INPUT" &&
+         !["checkbox", "radio", "range"].includes(t.type)))) return;
+    if (mode === "replay") stopReplay();
+    else if ((mode === "idle" || mode === "done") && selSet.size)
+      startReplay([...selSet]
+        .map(n => lb.models.find(m => m.model === n)).filter(Boolean));
+  };
+  document.addEventListener("keydown", window.__ttKeyH);
+  function paintIdleTrack() {
+    const segs = allKit.leader ? tests.map(t => t.id)
+      .filter(tid => allKit.leader.m.tests[tid]?.time_ms != null)
+      .map(tid => ({ id: tid, ms: allKit.leader.m.tests[tid].time_ms })) : [];
+    paintTrack(segs.length ? segs
+      : tests.map(t => ({ id: t.id, ms: (Object.values(pacer[t.id] || {})[0] || 60000) })));
+  }
+  function stopReplay() {
+    if (mode !== "replay" && mode !== "done") return;
+    mode = "idle"; replayCtx = null; racedSet = new Set();
+    clearExtras();
+    fuelCard.style.display = "none";
+    fuelStates.delete(mainFuel.g);
+    mainFuel.g.innerHTML = ""; mainFuel.n.textContent = ""; paintBurn(mainFuel);
+    mainFuel.nm.textContent = ""; mainFuel.t.textContent = "";
+    fuelColor(mainFuel, "");
+    paintCart(null);
+    statusLine.textContent = "Tick models below, then hit replay";
+    paintIdleTrack();
+    renderRows(); paintBtn();
+    pollLive();   // a live run re-takes the track if one is on the grid
+  }
+  function setScope(tids) {
+    const key = tids ? [...tids].sort().join(",") : "";
+    if (key === scopeKey) return;
+    scopeKey = key;
+    kit = tids ? makeKit(new Set(tids)) : allKit;
+    lbHead.textContent = tids
+      ? `speed leaderboard — the lap on track now (${tids.length} tests)`
+      : "speed leaderboard — all tests · tick models, race them together";
+    renderRows();
+  }
+  function buildLive(run, cases) {
+    // sweep replay/finished bots only on handover — pace bots survive polls
+    if (mode !== "live" || liveCtx?.run.id !== run.id) clearExtras();
+    mode = "live";
+    fuelCard.style.display = "";
+    fuelColor(mainFuel, RACER_COLORS[0]);   // live strip = live bot's color
+    mainFuel.nm.innerHTML = "";
+    appx(mainFuel.nm, el("span", { class: "live-dot" }, "●"), " live ", run.model);
+    const tids = JSON.parse(run.test_ids_json || "[]");
+    setScope(tids);
+    const byTest = {};
+    cases.forEach(c => (byTest[c.test_id] = byTest[c.test_id] || []).push(c));
+    const doneMs = cases.reduce((a, c) => a + (c.duration_ms || 0), 0);
+    const runningCase = cases.find(c => c.status === "running");
+    const startedAt = run.started_at ? Date.parse(run.started_at) : Date.now();
+    const caseStart = startedAt + doneMs;      // est. start of the current case
+    const exp = c => pacer[c.test_id]?.[c.case_id] ?? 120000;
+    let remaining = 0;
+    cases.forEach(c => {
+      if (c.duration_ms != null) return;
+      if (c === runningCase)
+        remaining += Math.max(0, exp(c) - Math.max(0, Date.now() - caseStart));
+      else remaining += exp(c);
+    });
+    liveCtx = {
+      run, doneMs, caseStart, remaining, fetchedAt: Date.now(),
+      curName: runningCase ? `${tName(runningCase.test_id)}/${runningCase.case_id}` : "between cases",
+      segs: tids.map(tid => ({ id: tid,
+        ms: (byTest[tid] || []).reduce((a, c) => a + (c.duration_ms ?? exp(c)), 0) || 1000 })),
+      caseStates: cases.map(c => c.status),
+      caseNames: cases.map(c => `${tName(c.test_id)}/${c.case_id}`),
+      caseMs: cases.map(c => c.duration_ms ?? exp(c)),
+      curExp: runningCase ? exp(runningCase) : 0,
+      curTid: runningCase?.test_id || null,
+      rival: kit.rivalFor(run.model),
+      hasRunning: !!runningCase,
+      tids,
+    };
+    selSet.add(run.model);            // the live bot is locked on the track
+    renderRows();            // repaint — the racer's row gets its ●
+    syncLiveExtras();        // ticked rivals join the race as pace bots
+    paintBtn();
+  }
+
+  async function pollLive() {
+    const d = await api.get("/api/runs?limit=50").catch(() => null);
+    const running = d?.runs?.find(r => r.status === "running");
+    const queued = d?.runs?.find(r => r.status === "queued");
+    if (!running) {
+      livePending = queued || null;
+      const fin = liveCtx;
+      liveCtx = null;                  // clear FIRST so the table drops its ●
+      setScope(null);
+      if (mode === "live") {           // chequered flag — hold the final frame
+        statusLine.innerHTML = "";
+        appx(statusLine, el("span", null, "🏁"), ` ${fin.run.model} — finished`);
+        clearExtras();                 // pace bots leave the track
+        paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
+        // freeze the tank: nothing is burning once the run is done
+        paintFuel(fin.caseStates.map(() => "scored"), null, fin.caseMs,
+          null, 0, null, RACER_COLORS[0]);
+      } else if (queued) {
+        statusLine.textContent = `⧖ next on the grid — ${queued.model} (${JSON.parse(queued.test_ids_json || "[]").length} tests)`;
+      } else if (mode !== "replay" && mode !== "done") {
+        statusLine.textContent = "Tick models below, then hit replay";
+      }
+      liveCtx = null;
+      if (mode === "live") { mode = "idle"; renderRows(); paintBtn(); }
+      return;
+    }
+    livePending = running;
+    if (mode === "replay") return;   // an explicit replay click owns the track
+    const det = await api.get("/api/runs/" + running.id).catch(() => null);
+    if (det) buildLive(det.run, det.cases || []);
+  }
+
+  // ---- replay ----------------------------------------------------------
+  const RACER_COLORS = ["#5eead4", "#fbbf24", "#f472b6", "#a3e635", "#93c5fd", "#fb923c", "#c4b5fd"];
+  async function startReplay(models) {
+    const racers = models.map((m, i) => {
+      const tids = tests.map(t => t.id).filter(tid => m.tests[tid]?.time_ms != null);
+      return { m, name: m.model, tids,
+               total: tids.reduce((a, t) => a + m.tests[t].time_ms, 0),
+               ownSeg: Object.fromEntries(tids.map(t => [t, m.tests[t].time_ms])),
+               color: RACER_COLORS[i % RACER_COLORS.length] };
+    }).filter(r => r.total > 0);
+    if (!racers.length) return;
+    const single = racers.length === 1;
+    // shared ring: the union of raced tests at field-median width — one lap
+    // shape every racer drives at its own pace
+    const base = tests.map(t => t.id).filter(tid =>
+      racers.some(r => r.m.tests[tid]?.time_ms != null));
+    const segs = base.map(t => ({ id: t, ms: Object.values(pacer[t] || {})[0]
+      || racers.reduce((a, r) => a + (r.m.tests[t]?.time_ms || 0), 0) / racers.length || 60000 }));
+    // per-case durations — each fuel strip burns at its own model's REAL pace
+    await Promise.all(racers.map(async r => {
+      const cells = await Promise.all(r.tids.map(tid =>
+        api.get(`/api/cell?model=${encodeURIComponent(r.name)}&test=${encodeURIComponent(tid)}`).catch(() => null)));
+      r.caseRows = [];
+      cells.forEach((d, i) => (d?.cases || []).forEach(c => r.caseRows.push(
+        { tid: r.tids[i], name: `${tName(r.tids[i])}/${c.case_id}`,
+          ms: c.duration_ms || 1000, status: c.status })));
+    }));
+    clearExtras();
+    const rk = makeKit(new Set(base));
+    const rival = single ? rk.rivalFor(racers[0].name) : null;
+    racers.forEach((r, i) => {
+      r.lane = single ? 0 : (i - (racers.length - 1) / 2) * 0.5;
+      r.isLeader = rk.leader?.m.model === r.name;
+      if (single) { r.bot = mainBot; r.fuel = mainFuel;
+        mainFuel.nm.textContent = r.name;
+        fuelColor(mainFuel, r.color); }
+      else {
+        r.bot = makeBot("x");
+        r.bot.div.style.setProperty("--botc", r.color);
+        r.bot.lab.style.color = r.color;
+        r.fuel = fuelRow(r.name, r.color);
+        r.fuel.el.classList.add("x");
+        rowsBox.append(r.fuel.el);
+      }
+    });
+    mainFuel.el.style.display = single ? "" : "none";
+    fuelCard.style.display = "";
+    mode = "replay";
+    replayCtx = { segs, racers, single, rival,
+                  sharedTotal: segs.reduce((a, s) => a + s.ms, 0) || 1,
+                  ghostTotal: rival ? rk.proj(rival.m, base) : 0,
+                  maxT: Math.max(...racers.map(r => r.total)),
+                  dur: Math.min(45000, Math.max(8000,
+                    Math.max(...racers.map(r => r.total)) / 40)),
+                  start: Date.now() };
+    statusLine.innerHTML = "";
+    appx(statusLine,
+      single ? `replaying lap — ${racers[0].name}` : `racing ${racers.length} models`,
+      livePending ? el("a", { class: "chip", style: "margin-left:10px;cursor:pointer",
+        onclick: () => { mode = "idle"; pollLive(); } },
+        `● live: ${livePending.model} — watch`) : null);
+    racedSet = new Set(racers.map(r => r.name));
+    renderRows(); paintBtn();
+  }
+  // map virtual lap-time t onto the SHARED ring: walk the racer's own
+  // per-test times; the current test's fraction lands inside that test's
+  // shared segment — the bot always sits over the test it's burning
+  function trackPos(ownSeg, segs, sharedTotal, t) {
+    let cumS = 0, cumO = 0;
+    for (const s of segs) {
+      const o = ownSeg[s.id] || 0;
+      if (!o) { cumS += s.ms; continue; }        // racer never ran this test
+      if (t < cumO + o) return (cumS + (t - cumO) / o * s.ms) / sharedTotal;
+      cumO += o; cumS += s.ms;
+    }
+    return 1;
+  }
+  // a racer's fuel walk at virtual lap-time vT — states + the burning tick
+  function racerFuel(caseRows, vT) {
+    let acc = 0, burnI = -1, burnStart = 0;
+    const states = [], names = [], ms = [];
+    caseRows.forEach(c => {
+      ms.push(c.ms); names.push(c.name);
+      if (vT >= acc + c.ms)
+        states.push(["error", "timeout", "aborted"].includes(c.status) ? "error" : "scored");
+      else if (vT > acc) { states.push("running"); burnI = states.length - 1; burnStart = acc; }
+      else states.push("pending");
+      acc += c.ms;
+    });
+    return { states, names, ms, burnI, burnStart };
+  }
+
+  // ---- 500ms heartbeat ---------------------------------------------------
+  function tick() {
+    if (mode === "live" && liveCtx) {
+      const caseElapsed = liveCtx.hasRunning ? Math.max(0, Date.now() - liveCtx.caseStart) : 0;
+      const elapsed = liveCtx.doneMs + caseElapsed;
+      const remaining = Math.max(0, liveCtx.remaining - (Date.now() - liveCtx.fetchedAt));
+      // the bot lives inside the burning test's segment, crawling toward its
+      // boundary in proportion to elapsed vs expected — an overrun saturates at
+      // the boundary rather than drifting into the wrong test
+      const total = liveCtx.segs.reduce((a, s) => a + s.ms, 0) || 1;
+      const burnFrac = liveCtx.curExp ? caseElapsed / liveCtx.curExp : 0;
+      const pos = Math.min(1, (liveCtx.doneMs + Math.min(caseElapsed, liveCtx.curExp)) / total);
+      paintTrack(liveCtx.segs);
+      paintCart(pos, liveCtx.run.model, liveCtx.hasRunning, false, true);
+      // ticked rivals ride the same wall-clock — where each was at elapsed;
+      // a finished bot leaves the track instead of piling up on the flag
+      liveExtras.forEach(r => {
+        const own = Math.min(elapsed, r.total);
+        const done = own >= r.total;
+        const rpos = done ? null : trackPos(r.ownSeg, liveCtx.segs, total, own);
+        const f = racerFuel(r.caseRows, own);
+        const rbf = f.burnI >= 0 ? (own - f.burnStart) / f.ms[f.burnI] : null;
+        paintBot(r.bot, rpos, r.name, !done, false, r.lane);
+        r.fuel.t.textContent = done
+          ? `🏁 ${fmtDur(r.total / 1000)}`
+          : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
+        const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color);
+        r.fuel.n.textContent = `${left}/${f.states.length}`;
+        paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
+          f.burnI >= 0 ? el("span",
+            { style: `color:hsl(${hue(r.caseRows[f.burnI].tid)} 60% 62%)` },
+            r.caseRows[f.burnI].name) : null);
+        r._rem = r.total - own;
+      });
+      // standings order — least time to the flag on top, like a live race;
+      // lap total breaks the rem=0 tie so finishers stack in true order
+      [{ el: mainFuel.el, rem: remaining, tot: total },
+       ...[...liveExtras.values()].map(r => ({ el: r.fuel.el, rem: r._rem, tot: r.total }))]
+        .sort((a, b) => a.rem - b.rem || a.tot - b.tot)
+        .forEach(x => rowsBox.append(x.el));
+      const gt = liveCtx.rival ? kit.proj(liveCtx.rival.m, liveCtx.tids) : 0;
+      statusLine.innerHTML = "";
+      appx(statusLine, el("span", null, el("span", { class: "live-dot" }, "●"), el("span", { class: "status running" }, " live")),
+        ` ${liveCtx.run.model}`,
+        liveCtx.rival ? el("span", { class: "tk-gap" },
+          elapsed + remaining <= gt
+            ? ` · ${fmtDur((gt - elapsed - remaining) / 1000)} ahead of ${liveCtx.rival.m.model}`
+            : ` · ${fmtDur((elapsed + remaining - gt) / 1000)} behind ${liveCtx.rival.m.model}`) : null);
+      mainFuel.t.textContent = `${fmtDur(elapsed / 1000)} / ~${fmtDur(total / 1000)}`;
+      paintFuel(liveCtx.caseStates, liveCtx.caseNames, liveCtx.caseMs,
+        liveCtx.hasRunning ? burnFrac : null,
+        Math.max(0, caseElapsed - (liveCtx.curExp || 0)), liveCtx.curTid,
+        RACER_COLORS[0]);
+    } else if (mode === "replay" && replayCtx) {
+      const p = Math.min(1, (Date.now() - replayCtx.start) / replayCtx.dur);
+      const vT = p * replayCtx.maxT;
+      paintTrack(replayCtx.segs);
+      const finished = p >= 1;
+      const visible = replayCtx.racers.filter(r => !r.hidden);
+      const winner = finished && visible.length
+        ? visible.reduce((a, b) => a.total < b.total ? a : b) : null;
+      replayCtx.racers.forEach(r => {
+        if (r.hidden) return;
+        const own = Math.min(vT, r.total);
+        const pos = trackPos(r.ownSeg, replayCtx.segs, replayCtx.sharedTotal, own);
+        const f = racerFuel(r.caseRows, own);
+        const burnFrac = f.burnI >= 0 ? (own - f.burnStart) / f.ms[f.burnI] : null;
+        paintBot(r.bot, pos, r.name, pos < 1,
+          winner ? r === winner : false, r.lane);
+        r.fuel.t.textContent = finished
+          ? `🏁 ${fmtDur(r.total / 1000)}`
+          : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
+        if (r.fuel === mainFuel)
+          paintFuel(f.states, f.names, f.ms, burnFrac, 0,
+            f.burnI >= 0 ? r.caseRows[f.burnI].tid : null, r.color);
+        else {
+          const left = paintTicks(r.fuel.g, f.states, f.ms, burnFrac, r.color);
+          r.fuel.n.textContent = `${left}/${f.states.length}`;
+          paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
+            f.burnI >= 0 ? el("span",
+              { style: `color:hsl(${hue(r.caseRows[f.burnI].tid)} 60% 62%)` },
+              r.caseRows[f.burnI].name) : null);
+        }
+      });
+      // standings order — least time to the flag on top; lap total breaks
+      // the rem=0 tie at the flag so finishers stack in true order
+      visible.sort((a, b) => (a.total - Math.min(vT, a.total))
+        - (b.total - Math.min(vT, b.total)) || a.total - b.total)
+        .forEach(r => rowsBox.append(r.fuel.el));
+      if (finished) {
+        statusLine.innerHTML = "";
+        if (replayCtx.single) {
+          const beat = replayCtx.ghostTotal && winner.total < replayCtx.ghostTotal;
+          appx(statusLine, el("span", null, beat ? "🏆" : "🏁"),
+            ` ${winner.name} — lap ${fmtDur(winner.total / 1000)}`,
+            replayCtx.rival ? ` (${beat ? "beat" : "vs"} ${replayCtx.rival.m.model} ${fmtDur(replayCtx.ghostTotal / 1000)})` : "");
+          paintCart(null);
+        } else {
+          const second = visible.map(r => r.total).sort((a, b) => a - b)[1];
+          appx(statusLine, el("span", null, "🏆"),
+            ` ${winner.name} wins — lap ${fmtDur(winner.total / 1000)}`,
+            second ? ` (+${fmtDur((second - winner.total) / 1000)} to 2nd)` : "");
+          // bots stay parked at the flag — the winner keeps the cup
+          visible.forEach(r =>
+            paintBot(r.bot, 1, r.name, false, r === winner, r.lane));
+        }
+        mode = "done";              // hold the result — don't fall back to idle prompt
+        paintBtn();                 // "stop the race" flips back to "replay selected"
+      }
+    }
+  }
+  const animT = setInterval(tick, 500);
+  const pollT = setInterval(pollLive, 4000);
+  routeCleanup = () => { clearInterval(animT); clearInterval(pollT); };
+
+  // ---- speed leaderboard -------------------------------------------------
+  const extremum = (m, dir) => {
+    let best = null;
+    for (const [tid, c] of Object.entries(m.tests))
+      if (c.time_ms != null && kit.timed(m).has(tid) &&
+          (!best || dir * (c.time_ms - best[1].time_ms) > 0)) best = [tid, c];
+    return best;
+  };
+  const taVal = (m, key) => {
+    if (key === "model") return m.model.toLowerCase();
+    if (key === "lap") return kit.lap(m)?.lap ?? null;
+    if (key === "gap") return kit.lap(m) != null && kit.leader ? kit.lap(m).lap - kit.leader.l.lap : null;
+    if (key === "n") return kit.lap(m)?.n ?? null;
+    if (key === "tps") return m.perf?.avg_tps ?? null;
+    if (key === "ttft") return m.perf?.avg_ttft_s ?? null;
+    if (key === "slowest") return extremum(m, 1)?.[1].time_ms ?? null;
+    if (key === "fastest") return extremum(m, -1)?.[1].time_ms ?? null;
+  };
+  const cols = [
+    { key: "model", label: "model" }, { key: "lap", label: "lap ⏱", cls: "num", tip: "projected lap — real times + field-median estimates for tests a model hasn't run (~ = estimated · keeps laps fair across coverage gaps)" },
+    { key: "gap", label: "+gap", cls: "num", tip: "time behind the leader" },
+    { key: "tps", label: "t/s", cls: "num" }, { key: "ttft", label: "ttft s", cls: "num" },
+    { key: "slowest", label: "slowest test", cls: "num" },
+    { key: "fastest", label: "fastest test", cls: "num" },
+    { key: "n", label: "tests (cases)", cls: "num" },
+  ];
+  const tbl = el("table", { class: "speed-table" });
+  const arrows = {};
+  const tbody = el("tbody");
+  function paintArrows() {
+    for (const [k, { th, a }] of Object.entries(arrows)) {
+      const on = taSort.key === k;
+      th.classList.toggle("sorted", on);
+      a.textContent = on ? (taSort.dir < 0 ? " ▾" : " ▴") : "";
+    }
+  }
+  tbl.append(el("thead", null, el("tr", null,
+    el("th", { class: "tk-selc", "data-tip": "tick models, then replay them together" }),
+    cols.map(c => {
+    const a = el("span", { class: "sort-arrow" });
+    const th = el("th", { class: (c.cls || "") + " sortable",
+      "data-tip": (c.tip ? c.tip + " · " : "") + "click to sort" }, c.label, a);
+    arrows[c.key] = { th, a };
+    th.onclick = () => {
+      if (taSort.key === c.key) taSort.dir *= -1;
+      else taSort = { key: c.key, dir: (c.key === "tps" || c.key === "n") ? -1 : 1 };
+      paintArrows(); renderRows();
+    };
+    return th;
+  }))));
+  function renderRows() {
+    tbody.innerHTML = "";
+    lb.models.slice().sort((a, b) => {
+      const av = taVal(a, taSort.key), bv = taVal(b, taSort.key);
+      if (av == null && bv == null) return a.model.localeCompare(b.model);
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
+      return taSort.dir * d || a.model.localeCompare(b.model);
+    }).forEach(m => {
+      const lap = kit.lap(m), slow = extremum(m, 1), fast = extremum(m, -1);
+      const isLive = liveCtx?.run.model === m.model;
+      const isLeader = kit.leader?.m.model === m.model;
+      const tr = el("tr", { class: (isLeader ? "leader " : "") + (isLive ? "live" : "")
+          + (racedSet.has(m.model) ? " sel" : "") },
+        el("td", { class: "tk-selc" },
+          el("input", { type: "checkbox", class: "tk-sel",
+            ...(isLive ? { checked: "", disabled: "",
+                "data-tip": "live — locked on the track" }
+              : selSet.has(m.model) ? { checked: "" } : {}),
+            onclick: e => { e.stopPropagation();
+              if (isLive) return;
+              e.target.checked ? selSet.add(m.model) : selSet.delete(m.model);
+              syncRacers(m.model);
+              paintBtn(); } })),
+        el("td", null,
+          el("span", { class: "model-name" },
+            isLeader ? "🏆 " : "", m.model),
+          isLive ? el("span", { class: "tk-livetag" },
+            el("span", { class: "run-dot running" }, "●"),
+            el("span", { class: "tk-livetxt" }, " live")) : null),
+        el("td", { class: "num" }, lap ? el("span", { class: "mono",
+            "data-tip": lap.est
+              ? `projected lap — ${plural(lap.est, "test")} estimated from the field median so laps stay comparable across coverage gaps`
+              : "lap — all real times" },
+          (lap.est ? "~" : "") + fmtDur(lap.lap / 1000)) : "–"),
+        el("td", { class: "num dim" }, lap && kit.leader && !isLeader
+          ? `+${fmtDur((lap.lap - kit.leader.l.lap) / 1000)}` : isLeader ? "leader" : "–"),
+        el("td", { class: "num dim" }, m.perf?.avg_tps ?? "–"),
+        el("td", { class: "num dim" }, m.perf?.avg_ttft_s ?? "–"),
+        el("td", { class: "num dim" }, slow ? `${tName(slow[0])} ${fmtDur(slow[1].time_ms / 1000)}` : "–"),
+        el("td", { class: "num dim" }, fast ? `${tName(fast[0])} ${fmtDur(fast[1].time_ms / 1000)}` : "–"),
+        el("td", { class: "num dim" }, lap
+          ? `${lap.n} (${[...kit.timed(m)].reduce((a, t) => a + (m.tests[t].n || 0), 0)})` : "–"));
+      tr.dataset.model = m.model;
+      tr.style.cursor = "pointer";
+      tr.dataset.tip = isLive ? "live — racing right now"
+        : "click to tick this model for a race";
+      tr.onclick = () => {
+        if (isLive) return;                       // locked — can't unseat
+        const cb = tr.querySelector(".tk-sel");
+        cb.checked = !cb.checked;
+        cb.checked ? selSet.add(m.model) : selSet.delete(m.model);
+        syncRacers(m.model);                      // pace bots join instantly
+        paintBtn();
+      };
+      tbody.append(tr);
+    });
+  }
+  tbl.append(tbody);
+  app.append(lbHeadRow);
+  app.append(el("div", { class: "card table-scroll" }, tbl));
+  paintArrows();
+  renderRows();
+
+  // ---- opening state -------------------------------------------------------
+  await pollLive();
+  if (mode !== "live") {
+    paintIdleTrack();
+    paintCart(null);   // empty grid — no bot until a race or replay starts
+    if (mode === "idle" && !statusLine.textContent)
+      statusLine.textContent = "Tick models below, then hit replay";
+  }
+}
+
 // ---------------------------------------------------------------- router
 const routes = [
   [/^#?\/?(\?.*)?$/, viewDashboard],
@@ -2372,6 +3482,8 @@ const routes = [
   [/^#\/launch/, viewLaunch],
   [/^#\/runs\/?$/, viewRuns],
   [/^#\/run\/([a-f0-9]+)(?:\?(.*))?$/, m => viewRunDetail(m[1], m[2])],
+  [/^#\/timetrial\/?$/, viewTimetrial],
+  [/^#\/timeattack\/?$/, () => { location.hash = "#/timetrial"; }],
   [/^#\/review\/?$/, viewReview],
   [/^#\/compare/, () => {   // legacy link -> merged Compare page (vertical)
     const p = new URLSearchParams(location.hash.split("?")[1] || "");
@@ -2406,7 +3518,7 @@ async function route() {
 
 // reflect the click instantly — the view may still be fetching
 const NAV_OF = [["#/launch", "launch"], ["#/review", "review"],
-                ["#/test", "tests"], ["#/run", "runs"]];
+                ["#/test", "tests"], ["#/run", "runs"], ["#/timetrial", "timetrial"]];
 window.addEventListener("hashchange", () => {
   setActiveNav((NAV_OF.find(([p]) => location.hash.startsWith(p)) || [0, "dash"])[1]);
   route();

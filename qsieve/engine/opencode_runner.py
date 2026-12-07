@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+import httpx
+
 from .ollama import ChatResult
 
 
@@ -26,6 +28,7 @@ class AgenticResult:
     chat: ChatResult = field(default_factory=ChatResult)
     transcript: list[dict[str, Any]] = field(default_factory=list)
     workspace: Path | None = None          # caller cleans up
+    used_model: str = ""                   # actual tag opencode ran against
 
 
 def _write_opencode_config(workdir: Path, model: str, ollama_url: str) -> None:
@@ -39,8 +42,47 @@ def _write_opencode_config(workdir: Path, model: str, ollama_url: str) -> None:
                 "models": {model: {"name": model}},
             }
         },
+        # The model under test must work inside its workspace only: no web
+        # lookups (anti-contamination) and no file tools outside the dir.
+        "permissions": [
+            {"action": "webfetch", "resource": "*", "effect": "deny"},
+            {"action": "websearch", "resource": "*", "effect": "deny"},
+            {"action": "external_directory", "resource": "*", "effect": "deny"},
+            {"action": "read", "resource": "*.env", "effect": "deny"},
+            {"action": "read", "resource": "*.pem", "effect": "deny"},
+            {"action": "read", "resource": "*id_rsa*", "effect": "deny"},
+        ],
     }
     (workdir / "opencode.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def _sandbox_cmd(cmd: list[str], workdir: Path) -> list[str]:
+    """Wrap the agent process in bubblewrap when available: read-only host
+    filesystem, fresh /tmp and $HOME, only the workspace writable. Network
+    stays — opencode still needs the local ollama API."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return cmd
+    home = Path.home()
+    args = [
+        bwrap,
+        "--die-with-parent", "--unshare-pid", "--new-session",
+        "--ro-bind", "/", "/",
+        "--tmpfs", "/tmp",
+        "--bind", str(workdir), str(workdir),
+        "--tmpfs", str(home),
+    ]
+    # toolchains installed under $HOME (mise etc.) must stay reachable
+    installs = home / ".local" / "share" / "mise" / "installs"
+    if installs.is_dir():
+        args += ["--ro-bind", str(installs), str(installs)]
+    args += [
+        "--dev", "/dev", "--proc", "/proc",
+        "--chdir", str(workdir),
+        "--",
+        *cmd,
+    ]
+    return args
 
 
 def materialize_workspace(
@@ -59,17 +101,51 @@ def materialize_workspace(
     return workdir
 
 
+def _ctx_variant_tag(model: str, num_ctx: int) -> str:
+    name, _, tag = model.partition(":")
+    return f"{name}-qs{num_ctx // 1024}k:{tag or 'latest'}"
+
+
+def _ensure_ctx_variant(ollama_url: str, model: str, num_ctx: int) -> str:
+    """Return a tag identical to `model` but with PARAMETER num_ctx baked in.
+
+    opencode talks to ollama's OpenAI-compat /v1 endpoint, which cannot set
+    num_ctx per request — the model's baked value applies (e.g. 1M on
+    qwen4-1m), inflating the KV cache and forcing CPU offload. `ollama
+    create` here is manifest-only (blobs are shared), so it's cheap and
+    idempotent. Falls back to the raw tag on any failure.
+    """
+    tag = _ctx_variant_tag(model, num_ctx)
+    try:
+        r = httpx.post(
+            f"{ollama_url.rstrip('/')}/api/create",
+            json={"model": tag, "from": model,
+                  "parameters": {"num_ctx": num_ctx}},
+            timeout=60,
+        )
+        r.raise_for_status()
+        return tag
+    except Exception:
+        return model
+
+
 def run_agentic_case(
     model: str,
     prompt: str,
     workdir: Path,
     ollama_url: str,
     timeout_s: int,
+    num_ctx: int | None = None,
     on_delta: Callable[[str], None] | None = None,
     abort: Callable[[], bool] | None = None,
 ) -> AgenticResult:
-    _write_opencode_config(workdir, model, ollama_url)
-    result = AgenticResult(workspace=workdir)
+    use_model = (_ensure_ctx_variant(ollama_url, model, num_ctx)
+                 if num_ctx else model)
+    _write_opencode_config(workdir, use_model, ollama_url)
+    result = AgenticResult(workspace=workdir, used_model=use_model)
+    if use_model != model:
+        result.transcript.append(
+            {"type": "qsieve_meta", "ctx_model": use_model, "num_ctx": num_ctx})
     t0 = time.monotonic()
     first_token_at: float | None = None
     text_parts: list[str] = []
@@ -79,13 +155,13 @@ def run_agentic_case(
         "--standalone",
         "--auto",
         "--format", "json",
-        "--model", f"ollama/{model}",
+        "--model", f"ollama/{use_model}",
         "--title", "qsieve-agentic",
         prompt,
     ]
     try:
         proc = subprocess.Popen(
-            cmd,
+            _sandbox_cmd(cmd, workdir),
             cwd=workdir,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

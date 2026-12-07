@@ -31,6 +31,7 @@ body {
   line-height: 1.5;
   -webkit-text-size-adjust: 100%;
   display: flex; flex-direction: column; min-height: 100vh;
+  overflow-x: clip;
 }
 
 /* ---------- nav (scrollable on narrow screens) ---------- */
@@ -235,6 +236,20 @@ button.chip:hover { border-color: var(--accent); }
 .modal-case summary .tail { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .modal-case[open] summary { border-bottom: 1px solid var(--line); }
 .modal-case .cid { color: var(--accent); font-size: 10.5px; }
+.modal-case .rerun-one { cursor: pointer; padding: 0 2px; border-radius: 4px; }
+.modal-case .rerun-one:hover { color: var(--accent); background: var(--bg3); }
+.modal-case .rerun-one.run-dot { cursor: default; }
+.modal-case .rerun-one.run-dot:hover { background: transparent; }
+.run-dot { font-style: normal; }
+.run-dot.running { color: var(--accent); animation: livePulse 1.6s ease-in-out infinite; }
+.run-dot.queued { color: var(--gold, #facc15); }
+button.primary:disabled { opacity: .65; cursor: default; }
+.case-to {
+  display: inline-block; padding: 0 6px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--bg3);
+  font-family: var(--mono); font-size: 10px; color: var(--fg2);
+  white-space: nowrap; line-height: 1.6;
+}
 .modal-case label { display: block; font-size: 10px; color: var(--dim); margin: 6px 9px 2px; text-transform: uppercase; letter-spacing: 0.06em; }
 .modal-pre {
   margin: 2px 9px 8px; padding: 6px 8px; background: var(--bg3); border-radius: 5px;
@@ -268,6 +283,11 @@ h2 .sel-links a { font-family: var(--mono); }
 .status.needs_review { color: var(--yellow); }
 .status.error, .status.timeout, .status.aborted { color: var(--red); }
 .status.running { color: var(--cyan); }
+.live-dot { color: var(--accent); animation: tkBreathe 3.2s ease-in-out infinite; }
+@keyframes tkBreathe {
+  0%, 100% { opacity: 1; text-shadow: 0 0 7px rgba(94,234,212,.9); }
+  50% { opacity: .15; text-shadow: none; }
+}
 .status.pending, .status.queued { color: var(--dim); }
 
 /* live run progress — the currently streaming case on the Runs table */
@@ -277,6 +297,119 @@ h2 .sel-links a { font-family: var(--mono); }
 .run-prog { position: sticky; top: 58px; z-index: 40; box-shadow: 0 10px 18px -10px rgba(0,0,0,.55); }
 .case-card { scroll-margin-top: 150px; }   /* nav + sticky progress bar */
 @keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.more-sent td { text-align: center; color: var(--dim); font-size: 11px; padding: 10px; }
+
+/* ---------- TimeAttack ---------- */
+.tk-card { padding: 12px 20px 14px; overflow: visible; }
+.tk-head { margin-bottom: 0; }
+.tk-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.tk-status { font-size: 11.5px; color: var(--fg2); }
+.tk-readout { color: var(--fg2); font-size: 12px; }
+/* stadium ring — squashed donut drawn as dashes on one closed path.
+   The ring escapes the card entirely and bleeds to the full viewport width,
+   scaling to whatever space it can take. */
+.tk-bleed {
+  width: 100vw; margin-left: calc(50% - 50vw);
+  padding: 4px clamp(16px, 3vw, 56px); box-sizing: border-box;
+}
+.tk-track { position: relative; }
+.tk-svg { width: 100%; height: auto; aspect-ratio: 1128 / 202; display: block; overflow: visible; }
+.tk-ring-base { fill: none; stroke: var(--bg3); stroke-width: 20; }
+.tk-seg { fill: none; stroke-width: 16; }
+.tk-seglab {
+  fill: rgba(255,255,255,.92); font-family: var(--mono); font-size: 11px;
+  text-anchor: middle; dominant-baseline: central;
+  paint-order: stroke; stroke: rgba(0,0,0,.65); stroke-width: 3px;
+}
+.tk-racers { position: absolute; inset: 0; pointer-events: none; }
+.tk-cart {
+  /* the anchor is the bot HEAD's center (≈66% down the 27x21 viewBox —
+     the antenna inflates the top), not the div's geometric center */
+  position: absolute; width: 34px; transform: translate(-50%, -66%);
+  transition: left .5s linear, top .5s linear; z-index: 3;
+}
+.tk-bot { width: 100%; height: auto; display: block;
+  filter: drop-shadow(0 0 7px var(--botc, rgba(94,234,212,.65))); }
+.tk-bot .bot-head { fill: var(--bg2); stroke: var(--botc, var(--accent)); stroke-width: 1.3; }
+.tk-bot .bot-ear, .tk-bot .bot-tip { fill: var(--botc, var(--accent)); }
+.tk-bot .bot-ant { stroke: var(--botc, var(--accent)); stroke-width: 1.3; }
+.tk-bot .bd { fill: var(--botc, var(--accent)); }
+/* brain dots cascade while the model is thinking (quant_flow braindot) */
+.tk-cart.think .bd { animation: braindot 1.15s ease-in-out infinite; }
+.tk-cart.think .bd.b2 { animation-delay: .18s; }
+.tk-cart.think .bd.b3 { animation-delay: .36s; }
+.tk-cart.think .bot-tip { animation: braindot 1.15s ease-in-out infinite .55s; }
+@keyframes braindot { 0%, 100% { opacity: .3; } 40% { opacity: 1; } }
+/* jet trail lives on the rotating wrap — it always streams behind the bot,
+   whatever direction it's heading around the ring */
+.tk-botw { position: relative; transition: transform .55s;
+  transform-origin: 50% 66%; }   /* bank around the head, not the box */
+.tk-botw::before {
+  content: ""; position: absolute; top: 12px; right: 32px; width: 52px; height: 7px;
+  border-radius: 4px; background: linear-gradient(90deg, transparent, var(--botc, rgba(94,234,212,.5)));
+}
+.tk-cartlab {
+  position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%);
+  font-family: var(--mono); font-size: 9.5px; color: var(--botc, var(--accent));
+  white-space: nowrap; text-shadow: 0 1px 3px rgba(0,0,0,.85);
+  max-width: 170px; overflow: hidden; text-overflow: ellipsis;
+}
+/* inner-lane racers hang their label below, into the ring's interior */
+.tk-cart.lab-below .tk-cartlab { bottom: -18px; }
+/* historical pace bots riding a live race — present but subdued */
+.tk-cart.hist, .tk-fuel-row.hist { opacity: .45; }
+.ghost-cup { filter: grayscale(1) brightness(.75); font-size: 9px; }
+
+.tk-gap { color: var(--dim); }
+.tk-lbhead { display: flex; align-items: center; gap: 14px; margin: 10px 0 20px; }
+.tk-lbhead h2 { margin: 0; }
+.tk-lbhead .tk-status {
+  flex: 1; min-width: 0; font-size: 11.5px; color: var(--fg2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right;
+}
+.tk-sel { vertical-align: -1px; accent-color: var(--accent); cursor: pointer; }
+.tk-selc { width: 26px; text-align: center; }
+.tk-fuelcard { margin-top: 14px; margin-bottom: 30px; }
+.tk-fuel { margin-top: 2px; }
+.tk-fuel-rows { display: flex; flex-direction: column; gap: 9px; }
+.tk-fuel-row { display: flex; flex-direction: column; gap: 3px; }
+.tk-fuel-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.tk-fuel-line { display: flex; align-items: center; gap: 8px; }
+.tk-fuel-name {
+  font-family: var(--mono); font-size: 10.5px; color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-align: right;
+}
+.tk-fuel-ico { display: inline-flex; vertical-align: -1px; }
+.tk-livetag { margin-left: 10px; }
+.tk-livetxt { color: var(--accent); }
+.tk-fuel-nm { margin-right: 8px; }
+.tk-fuel-t { color: var(--fg2); font-size: 10.5px; }
+.tk-fuel-n { color: var(--dim); font-size: 10.5px; white-space: nowrap; }
+.tk-fuel-burn {
+  color: #f59e0b; font-size: 10.5px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis;
+}
+.tk-fuel-line .gauge {
+  flex: 1; display: flex; gap: 2px; padding: 3px;
+  border: 1px solid var(--line2); border-radius: 6px; background: var(--bg3);
+}
+.tk-fuel i { flex: 1; height: 8px; border-radius: 2px;
+  background: linear-gradient(180deg, #fbbf24, #d97706); }
+.tk-fuel i.spent { background: rgba(251,191,36,.05); box-shadow: inset 0 0 0 1px rgba(251,191,36,.1); }
+.tk-fuel i.spent.dead { background: rgba(248,113,113,.1); box-shadow: inset 0 0 0 1px rgba(248,113,113,.5); }
+.tk-fuel i.burn {
+  background: linear-gradient(180deg, #fcd34d, #f59e0b);
+  box-shadow: 0 0 8px rgba(251,191,36,.55);
+  animation: livePulse 1.1s ease-in-out infinite;
+}
+.tk-fuel i.bar { flex: none; }
+.tk-fuel-n { font-size: 10.5px; color: var(--dim); }
+.tk-fuel-lab { font-size: 10px; color: #f59e0b; white-space: nowrap; }
+.speed-table tbody tr.sel { background: rgba(94,234,212,.05); }
+.speed-table tbody tr.leader td { border-top-color: rgba(251,191,36,.4); }
+.speed-table tbody tr.leader .model-name { color: var(--gold, #facc15); }
+.speed-table tbody tr.live { background: rgba(94,234,212,.045); }
 
 /* ---------- test cards grid ---------- */
 .test-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
@@ -297,6 +430,7 @@ button, .btn {
   border-radius: 8px; padding: 8px 14px; cursor: pointer;
   min-height: 36px; touch-action: manipulation;
 }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 button:hover, .btn:hover { border-color: var(--dim); }
 button.primary, .btn.primary {
   background: var(--grad); color: #081018; border: none; font-weight: 700;
@@ -380,6 +514,30 @@ input[type=range] { flex: 1; accent-color: var(--accent); height: 8px; padding: 
 .case-editor .ce-head select { flex: 1 1 120px; }
 .case-editor .ce-head .grow { flex: 1; }
 .yaml-preview { min-height: 320px; font-size: 11px; }
+
+/* yaml syntax colors — shared by read-only <pre> and the editor underlay */
+pre.yaml { background: var(--bg2); border: 1px solid var(--line); border-radius: 8px;
+  padding: 10px 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: break-word; }
+.yaml .yk, .yaml-edit .yk { color: var(--accent); }
+.yaml .ys, .yaml-edit .ys { color: var(--green); }
+.yaml .yn, .yaml-edit .yn { color: var(--yellow); }
+.yaml .yb, .yaml-edit .yb { color: var(--accent2); }
+.yaml .yc, .yaml-edit .yc { color: var(--dim); font-style: italic; }
+.yaml .yp, .yaml-edit .yp { color: var(--fg2); }
+
+/* editor: transparent textarea over a highlighted underlay (same box+text metrics) */
+.yaml-edit { position: relative; min-height: 320px; }
+.yaml-edit .yaml-under, .yaml-edit textarea {
+  font-family: var(--mono); font-size: 11px; line-height: 1.45; tab-size: 2;
+  padding: 8px 10px; border: 1px solid transparent; border-radius: 8px;
+  white-space: pre-wrap; overflow-wrap: break-word; margin: 0;
+}
+.yaml-edit .yaml-under { position: absolute; inset: 0; background: var(--bg);
+  overflow: hidden; pointer-events: none; }
+.yaml-edit textarea { position: absolute; inset: 0; width: 100%; height: 100%;
+  color: transparent; caret-color: var(--fg); background: transparent;
+  border-color: var(--line2); resize: none; overflow: auto; }
+.yaml-edit textarea:focus { border-color: var(--accent); }
 .err-list { color: var(--red); font-family: var(--mono); font-size: 12px; }
 .ok-list { color: var(--green); font-family: var(--mono); font-size: 12px; }
 .btn-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }

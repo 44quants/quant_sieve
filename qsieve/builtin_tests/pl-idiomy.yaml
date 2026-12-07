@@ -2,7 +2,7 @@ id: pl-idiomy
 name: "Idiomy i przysłowia"
 description: >
   Zrozumienie polskich idiomów — model musi wyjaśnić znaczenie frazeologizmu.
-  Grader regex sprawdza obecność kluczowych synonimów znaczenia.
+  Definicje wolnotekstowe ocenia recenzja (judge) wg rubryki.
 category: polish/idiomy
 tags: [polish, idioms, semantics]
 labels:
@@ -10,11 +10,11 @@ labels:
   domain: linguistics
   lang: pl
 runner: ollama
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
-  num_ctx: 4096
+  num_ctx: 16384
   timeout_s: 900
 cases:
   - id: muchy-w-nosie
@@ -22,33 +22,48 @@ cases:
       Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „mieć muchy w nosie".
       Odpowiedz tylko definicją.
     grader:
-      kind: regex
-      pattern: "(złośc|zdenerwow|poirytow|wściek|gniew|drażn|naburmusz|obraz)"
+      kind: manual
+      rubric: |
+        Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
+        100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
+      reference: "być złośliwym, naburmuszonym, w złym humorze, obrażonym"
   - id: groch-o-sciane
     prompt: |
       Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „rzucać grochem o ścianę".
       Odpowiedz tylko definicją.
     grader:
-      kind: regex
-      pattern: "(bezskutecz|bez rezultat|na marne|próżn|bezcelow|nie skutkuje|nic nie daje)"
+      kind: manual
+      rubric: |
+        Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
+        100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
+      reference: "bezskuteczne, bezużyteczne działanie, które nie przynosi efektu"
   - id: zablocki
     prompt: |
       Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „wyjść jak Zabłocki
       na mydle". Odpowiedz tylko definicją.
     grader:
-      kind: regex
-      pattern: "(strat|przegra|strac|nic nie (zysk|zarab|osiąg)|zamiast (zysk|zarab))"
+      kind: manual
+      rubric: |
+        Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
+        100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
+      reference: "wyjść na czymś stratnie, stracić zamiast zarobić"
   - id: dolki
     prompt: |
       Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „kopać komuś dołki".
       Odpowiedz tylko definicją.
     grader:
-      kind: regex
-      pattern: "(szkodz|krzywd|podkopywa|zaszkodz|przeszkadza|dokucza)"
+      kind: manual
+      rubric: |
+        Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
+        100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
+      reference: "szkodzić komuś, utrudniać mu życie, działać na jego niekorzyść"
   - id: wilk-z-lasu
     prompt: |
       Wyjaśnij w jednym zdaniu, co znaczy przestrogę „nie wywołuj wilka
       z lasu". Odpowiedz tylko definicją.
     grader:
-      kind: regex
-      pattern: "(nie kusić losu|nie narzekać zawczasu|ostrzeż|przestrog|nie sprowadz|nie wzywać|chwalić dzień przed zachodem|nie mówić o tym, co dobre)"
+      kind: manual
+      rubric: |
+        Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
+        100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
+      reference: "nie sprowadzać nieszczęścia/problemów, mówiąc o nich; nie kusić losu"

@@ -44,6 +44,7 @@ class Config:
     home: Path = field(default_factory=lambda: Path.home() / ".local" / "share" / APP_NAME)
     port: int = 8399
     default_num_ctx: int = 8192
+    thinking_num_ctx: int = 16384
     default_timeout_s: int = 900
     opencode_timeout_s: int = 900
     max_concurrent_runs: int = 1
@@ -99,6 +100,8 @@ def load_config() -> Config:
         cfg.port = int(file_cfg["port"])
     if "default_num_ctx" in file_cfg:
         cfg.default_num_ctx = int(file_cfg["default_num_ctx"])
+    if "thinking_num_ctx" in file_cfg:
+        cfg.thinking_num_ctx = int(file_cfg["thinking_num_ctx"])
     if "default_timeout_s" in file_cfg:
         cfg.default_timeout_s = int(file_cfg["default_timeout_s"])
     if "max_concurrent_runs" in file_cfg:

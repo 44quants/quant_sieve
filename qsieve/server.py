@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from .config import Config, get_config
 from .db import DB
+from .engine.aliases import registry_name
 from .engine.ollama import OllamaClient
 from .engine.runner import EventBus, RunJob, Runner
 from .engine.runlock import RunLock, RunLockError
@@ -216,9 +217,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "run_benchmark": [
                     "GET /api/tests?labels=domain:code — pick test ids",
                     "GET /api/models — pick ollama models (shared_with shows weight-blob sharing; 'missing' lists names with results that are gone from ollama)",
-                    "POST /api/launch {tests:[ids], models:[names], options:{seed,temperature,num_ctx}} → {run_ids}",
+                    "POST /api/launch {tests:[ids], models:[names], options:{seed,temperature,num_ctx,cases:{test:[case_ids]}}} → {run_ids}",
                     "GET /api/runs/{id} — poll until active=false (or subscribe GET /api/events SSE)",
-                    "GET /api/leaderboard — aggregated scores",
+                    "GET /api/leaderboard — aggregated scores (cells carry time_ms — Timetrial lap segments)",
+                    "GET /api/pacer — median case durations, the expected-time model for live progress",
                 ],
                 "model_renamed": [
                     "A tag renamed/deleted in ollama leaves results under the old name — visible in GET /api/models 'missing'",
@@ -298,6 +300,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                            "graders": [{"kind": g.kind, "options": g.options}
                                        for g in c.grader.graders]},
                 "weight": c.weight,
+                "timeout_s": c.timeout_s,
             })
         return {"summary": _spec_summary(t), "cases": cases,
                 "defaults": t.defaults, "weight": t.weight,
@@ -494,31 +497,45 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             models = state.ollama.list_models()
         except Exception as e:
             raise HTTPException(502, f"ollama unreachable: {e}")
+        # runner-internal ctx variants (see opencode_runner._ctx_variant_tag)
+        models = [m for m in models
+                  if not re.search(r"-qs\d+k:", m.get("name") or "")]
         shared = _shared_with(_model_blobs(models))
-        live = {m.get("name") for m in models}
+        live_norm = {registry_name(m.get("name") or "") for m in models}
         missing = []
+        have_results = {registry_name(r["model"])
+                        for r in state.db.models_with_results()}
         for r in state.db.models_with_results():
-            if r["model"] in live:
+            if registry_name(r["model"]) in live_norm:
                 continue
             sug, why = _suggest_relink(r["model"], state.db.latest_model_meta(r["model"]), models)
             missing.append({"name": r["model"], "n_runs": r["n_runs"],
                             "last_run": r["last_run"],
                             "suggested": sug, "suggest_reason": why})
-        return {
-            "models": [
-                {
-                    "name": m.get("name"),
-                    "size_gb": round((m.get("size") or 0) / 1e9, 1),
-                    "parameter_size": (m.get("details") or {}).get("parameter_size", ""),
-                    "quant": (m.get("details") or {}).get("quantization_level", ""),
-                    "family": (m.get("details") or {}).get("family", ""),
-                    "modified_at": m.get("modified_at", ""),
-                    "shared_with": shared.get(m.get("name"), []),
-                }
-                for m in models
-            ],
-            "missing": missing,
-        }
+        # one row per weight-blob set, named in registry form — same-weights
+        # tags are one benchmark model; raw tags ride along as 'aliases'
+        blobs = _model_blobs(models)
+        groups: dict[Any, list[dict]] = {}
+        for m in models:
+            key = frozenset(blobs.get(m.get("name") or "", ()))
+            groups.setdefault(key or ("_solo", m.get("name")), []).append(m)
+        rows = []
+        for members in groups.values():
+            members.sort(key=lambda m: (
+                registry_name(m.get("name") or "") not in have_results,
+                len(m.get("name") or ""), m.get("name") or ""))
+            rep = members[0]
+            rows.append({
+                "name": registry_name(rep.get("name") or ""),
+                "aliases": [a.get("name") for a in members],
+                "size_gb": round((rep.get("size") or 0) / 1e9, 1),
+                "parameter_size": (rep.get("details") or {}).get("parameter_size", ""),
+                "quant": (rep.get("details") or {}).get("quantization_level", ""),
+                "family": (rep.get("details") or {}).get("family", ""),
+                "modified_at": rep.get("modified_at", ""),
+                "shared_with": shared.get(rep.get("name"), []),
+            })
+        return {"models": rows, "missing": missing}
 
     # ---- registry browse + pull
 
@@ -679,9 +696,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             live = {m.get("name") for m in state.ollama.list_models()}
         except Exception as e:
             raise HTTPException(502, f"ollama unreachable: {e}")
-        if new not in live:
+        if new not in live and new not in {registry_name(t) for t in live}:
             raise HTTPException(400, f"'{new}' is not a model in ollama — "
-                                     "relink only onto an existing tag")
+                                     "relink onto an existing tag or its canonical name")
         n = state.db.relink_model(old, new)
         if not n:
             raise HTTPException(404, f"no results under '{old}'")
@@ -718,32 +735,65 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         missing = [t for t in body.tests if t not in state.tests]
         if missing:
             raise HTTPException(404, f"unknown tests: {missing}")
+        cases_opt = body.options.get("cases")
+        if cases_opt is not None and (
+            not isinstance(cases_opt, dict)
+            or not all(isinstance(v, list) and all(isinstance(c, str) for c in v)
+                       for v in cases_opt.values())
+        ):
+            raise HTTPException(400, "options.cases must be {test_id: [case_id, ...]}")
         run_ids = []
         for model in body.models:
-            rid = state.runner.launch(
-                RunJob(test_ids=body.tests, model=model, options=body.options)
-            )
+            try:
+                rid = state.runner.launch(
+                    RunJob(test_ids=body.tests, model=model, options=body.options)
+                )
+            except ValueError as e:
+                raise HTTPException(400, str(e))
             run_ids.append(rid)
         return {"run_ids": run_ids}
 
     @app.get("/api/runs")
-    def list_runs(limit: int = 100):
-        return {"runs": state.db.list_runs(max(1, min(limit, 500)))}
+    def list_runs(limit: int = 100, offset: int = 0):
+        runs = state.db.list_runs(max(1, min(limit, 5000)), max(0, offset))
+        for r in runs:
+            r["model"] = registry_name(r["model"])
+        return {"runs": runs}
 
     @app.get("/api/runs/{run_id}")
     def run_detail(run_id: str):
         run = state.db.get_run(run_id)
         if not run:
             raise HTTPException(404, "run not found")
+        run["model"] = registry_name(run["model"])
         return {"run": run, "cases": state.db.get_cases(run_id),
                 "active": state.runner.active(run_id)}
 
+    @app.get("/api/pacer")
+    def pacer():
+        return {"pacer": state.db.pacer()}
+
     @app.post("/api/runs/{run_id}/abort")
     def abort_run(run_id: str):
-        ok = state.runner.abort(run_id)
-        if not ok and not state.db.get_run(run_id):
+        run = state.db.get_run(run_id)
+        if state.runner.abort(run_id):
+            return {"ok": True}
+        if not run:
             raise HTTPException(404, "run not found")
-        return {"ok": ok}
+        # not owned by this process — a 'running' row that doesn't hold the
+        # run lock is a zombie left by a dead process (SIGKILL, crash): reap
+        # it. Queued rows are left alone — a queued run parked in another
+        # process is indistinguishable from a zombie.
+        if run["status"] == "running":
+            try:
+                holder = json.loads((state.cfg.home / "run.lock").read_text())
+            except Exception:
+                holder = {}
+            if holder.get("run_id") != run_id:
+                state.db.set_run_status(run_id, "aborted", finished=True)
+                state.db.abort_open_cases(run_id)
+                return {"ok": True, "zombie": True}
+        return {"ok": False}
 
     # ------------------------------------------------------------ review
 
@@ -852,6 +902,12 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ leaderboard
 
+    @app.get("/api/cell")
+    def cell_cases(model: str, test: str):
+        """Latest result per case for one leaderboard cell — the same merge
+        the cell score uses, so the popup shows every case, not one run's."""
+        return {"cases": state.db.cell_cases(registry_name(model), test)}
+
     @app.get("/api/leaderboard")
     def leaderboard(labels: str | None = None, q: str | None = None):
         state.reload_tests()
@@ -885,8 +941,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "score": round(r["score"], 2) if r["score"] is not None else None,
                 "pending": r["pending"],
                 "n_human": r["n_human"],
+                "n_failed": r["n_failed"],
                 "n": r["n"],
                 "category": categories.get(r["test_id"], "?"),
+                "time_ms": r.get("time_ms"),
                 "run_id": r["run_id"],
                 "run_at": r["run_at"],
             }
@@ -894,7 +952,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 m["_tps"].append(r["avg_tps"])
             if r.get("avg_ttft") is not None and r.get("n"):
                 m["_ttft"].append(r["avg_ttft"])
-            m["_timeouts"] += r.get("n_timeout") or 0
+            m["_timeouts"] += r.get("n_failed") or 0
             m["_cases"] += r.get("n") or 0
         for m in models.values():
             m["perf"] = {

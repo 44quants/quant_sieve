@@ -11,13 +11,14 @@ import queue
 import random
 import shutil
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from ..config import Config
 from ..db import DB
 from ..spec import TestSpec, render_prompt, sample_params
+from .aliases import resolve_model
 from .graders import GradeContext, grade
 from .ollama import ChatResult, OllamaClient, hardware_string
 from .opencode_runner import materialize_workspace, run_agentic_case
@@ -69,23 +70,73 @@ class Runner:
         self._abort: dict[str, threading.Event] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._sema = threading.Semaphore(cfg.max_concurrent_runs)
+        self._thinkers: dict[str, bool] = {}
+
+    def _is_thinker(self, model: str) -> bool:
+        """Does the model produce chain-of-thought? Cached per tag — one
+        /api/show lookup each. On any failure assume not."""
+        if model not in self._thinkers:
+            try:
+                info = self.client.show(model)
+                think = info.get("thinking") or {}
+                caps = info.get("capabilities") or []
+                self._thinkers[model] = bool(
+                    think.get("default")
+                    or True in (think.get("values") or [])
+                    or "thinking" in caps)
+            except Exception:
+                self._thinkers[model] = False
+        return self._thinkers[model]
 
     # ---------------------------------------------------------- launch
 
+    @staticmethod
+    def filter_cases(specs: list[TestSpec], only: dict | None) -> list[TestSpec]:
+        """options.cases = {test_id: [case_id, ...]} — run only those cases.
+        Unknown test/case ids are rejected, not silently ignored."""
+        if not only:
+            return specs
+        stray = sorted(set(only) - {s.id for s in specs})
+        if stray:
+            raise ValueError(f"cases filter names tests not in this launch: {stray}")
+        out = []
+        for s in specs:
+            wanted = only.get(s.id)
+            if wanted is None:
+                out.append(s)
+                continue
+            keep = [c for c in s.cases if c.id in set(wanted)]
+            missing = sorted(set(wanted) - {c.id for c in keep})
+            if missing:
+                raise ValueError(f"unknown cases for {s.id}: {missing}")
+            out.append(replace(s, cases=keep))
+        return out
+
     def launch(self, job: RunJob) -> str:
-        specs = [self.tests[t] for t in job.test_ids if t in self.tests]
+        specs = self.filter_cases(
+            [self.tests[t] for t in job.test_ids if t in self.tests],
+            job.options.get("cases"))
         n_cases = sum(len(t.cases) for t in specs)
         seed = int(job.options.get("seed", 42))
+        # same-weight tags are one model — results group under the registry
+        # name; the concrete tag drives inference and is kept for provenance
+        canon, run_tag = resolve_model(
+            self.cfg.ollama_url, job.model,
+            {m["model"] for m in self.db.models_with_results()})
         try:
-            meta = self.client.show(job.model)
+            meta = self.client.show(run_tag)
         except Exception:
-            meta = {"name": job.model, "error": "ollama /api/show failed"}
+            meta = {"name": run_tag, "error": "ollama /api/show failed"}
+        options = dict(job.options)
+        if run_tag != canon:
+            options["launched_tag"] = run_tag
+        job = RunJob(test_ids=job.test_ids, model=run_tag, options=options)
         run_id = self.db.create_run(
-            model=job.model,
+            model=canon,
             test_ids=[t.id for t in specs],
             n_cases=n_cases,
             seed=seed,
-            options=job.options,
+            options=options,
             model_meta=meta,
             hardware=hardware_string(),
         )
@@ -146,11 +197,24 @@ class Runner:
         run failed if the body crashes."""
         try:
             self._run_body(run_id, specs, job, abort_flag)
+        except KeyboardInterrupt:
+            self.db.set_run_status(run_id, "aborted", finished=True)
+            self.db.abort_open_cases(run_id)
+            self.bus.publish({"type": "run_done", "run_id": run_id, "status": "aborted"})
+            raise
         except Exception:
             self.db.set_run_status(run_id, "failed", finished=True)
             self.bus.publish({"type": "run_done", "run_id": run_id, "status": "failed"})
             raise
         finally:
+            # unload + drop the manifest-only ctx variants opencode ran
+            # against — also on KeyboardInterrupt/crash so they never leak
+            for tag in getattr(self, "_ctx_variants", ()):
+                self.client.unload(tag)
+                self.client.delete(tag)
+            # free VRAM — unless the next queued run wants this model warm
+            if self.db.next_queued_model(run_id) != job.model:
+                self.client.unload(job.model)
             if lock:
                 lock.release()
 
@@ -164,6 +228,7 @@ class Runner:
         self.db.set_run_status(run_id, "running", started=True)
         self.bus.publish({"type": "run_start", "run_id": run_id, "model": job.model})
         self._ensure_exclusive(job.model)
+        self._ctx_variants: set[str] = set()
         aborted = False
 
         for spec in specs:
@@ -201,7 +266,7 @@ class Runner:
                     chat = self.client.chat(
                         model=job.model,
                         messages=messages,
-                        options=self._ollama_options(opts),
+                        options=self._ollama_options(opts, job.model),
                         keep_alive=str(opts.get("keep_alive", "10m")),
                         timeout_s=case.timeout_s or int(opts.get("timeout_s", self.cfg.default_timeout_s)),
                         on_delta=_delta,
@@ -217,7 +282,10 @@ class Runner:
                     "tps": chat.tps,
                     "prompt_tokens": chat.prompt_tokens,
                     "eval_tokens": chat.eval_tokens,
+                    "done_reason": chat.done_reason,
                 }
+                if chat.thinking:
+                    fields["thinking"] = chat.thinking
                 if transcript:
                     fields["transcript_json"] = transcript
 
@@ -235,6 +303,7 @@ class Runner:
                     ctx = GradeContext(
                         workspace=workdir,
                         test_dir=spec.base_dir,
+                        case_id=case.id,
                         params=params,
                         timeout_s=self.cfg.default_timeout_s,
                     )
@@ -263,9 +332,6 @@ class Runner:
                 break
 
         self.db.set_run_status(run_id, "aborted" if aborted else "completed", finished=True)
-        # free VRAM — unless the next queued run wants this same model warm
-        if self.db.next_queued_model(run_id) != job.model:
-            self.client.unload(job.model)
         self.bus.publish({"type": "run_done", "run_id": run_id,
                           "status": "aborted" if aborted else "completed"})
 
@@ -294,9 +360,16 @@ class Runner:
             workdir=workdir,
             ollama_url=self.cfg.ollama_url,
             timeout_s=case.timeout_s or self.cfg.opencode_timeout_s,
+            # /v1 can't set num_ctx per request — bake a variant tag instead.
+            # opencode's system prompt + tool calls need real room: floor
+            # 256k (32k and even 128k overflowed the agentic loop on long
+            # sessions; KV@256k ≈ 12GB — still fully GPU-resident on 48GB).
+            num_ctx=max(int(opts.get("num_ctx") or 0), 262144),
             on_delta=_delta,
             abort=_abort,
         )
+        if res.used_model and res.used_model != model:
+            self._ctx_variants.add(res.used_model)
         return res.chat, res.transcript, res.workspace
 
     def _merge_options(self, spec: TestSpec, run_opts: dict[str, Any]) -> dict[str, Any]:
@@ -306,13 +379,20 @@ class Runner:
                 merged[k] = v
         return merged
 
-    @staticmethod
-    def _ollama_options(opts: dict[str, Any]) -> dict[str, Any]:
+    def _ollama_options(self, opts: dict[str, Any], model: str | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {}
         for key in ("temperature", "seed", "num_ctx", "top_p", "top_k",
                     "repeat_penalty", "num_predict", "stop"):
             if key in opts and opts[key] is not None:
                 out[key] = opts[key]
+        # context is a test parameter, never the tag's baked value — pin it
+        # even when the test doesn't, so alias tags can't change results
+        out.setdefault("num_ctx", self.cfg.default_num_ctx)
+        # thinking models need room for the chain — a small window truncates
+        # the reasoning before any answer token exists (done:length, empty
+        # response). Floor ctx for them; larger explicit values still win.
+        if model and self._is_thinker(model):
+            out["num_ctx"] = max(out["num_ctx"], self.cfg.thinking_num_ctx)
         return out
 
 

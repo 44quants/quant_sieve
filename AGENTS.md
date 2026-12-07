@@ -29,8 +29,13 @@ the distilled playbook — workflows, graders, GPU etiquette.
 # CLI — foreground, streams progress, one run per model
 uv run qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b
 
+# single case / subset: -c case_id or -c test_id/case_id (repeatable)
+uv run qsieve run -t agentic-forge -m qwen4:35b-a3b-q4_K_M -c vm-opt
+
 # API — returns immediately; runs queue, one GPU job at a time
 curl -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
+# subset of cases: options.cases = {test_id: [case_id, ...]}
+curl -X POST :8399/api/launch -d '{"tests":["agentic-forge"],"models":["qwen4:35b-a3b-q4_K_M"],"options":{"cases":{"agentic-forge":["vm-opt"]}}}'
 curl :8399/api/runs/<run_id>          # poll until "active": false
 curl :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 ```
@@ -38,6 +43,7 @@ curl :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 ### Inspect results
 
 ```bash
+uv run qsieve status [-w 5]                # live view: resident models, running case, queue
 uv run qsieve leaderboard
 uv run qsieve results -r <run_id> [-v]     # per-case scores + responses
 curl :8399/api/leaderboard
@@ -86,7 +92,17 @@ curl -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<existing ta
   GPUs alone — do not run interactive ollama sessions concurrently; it
   both unloads them and pollutes the timings being measured.
 - Agentic tests run `opencode` headless in a temp workspace (deleted after
-  grading; transcript + verify output are stored per case).
+  grading; transcript + verify output are stored per case), sandboxed via
+  bwrap: read-only host fs, fresh /tmp and $HOME, only the workspace
+  writable; opencode permissions additionally deny webfetch/websearch/
+  external_directory and keyfile globs.
+- opencode calls ollama's OpenAI-compat `/v1`, which **cannot override
+  num_ctx** — so before each agentic case the runner creates a manifest-only
+  variant tag `<name>-qs<k>k:<tag>` with `num_ctx` baked in (floor 256k —
+  32k overflowed opencode's loop; models like qwen4-1m bake 1M and would
+  CPU-offload; ~34GB total keeps it fully on 2×24GB GPUs). Run rows record
+  the real model name — variants are internal aliases, share all blobs, are
+  hidden from `/api/models`, and are unloaded+deleted when the run ends.
 
 ## Repo layout
 

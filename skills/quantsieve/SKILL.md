@@ -17,6 +17,9 @@ grader can't decide lands in a review queue. Server `qsieve serve`
 
 ```bash
 qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b     # foreground, streams
+qsieve run -t agentic-forge -m qwen4:35b-a3b-q4_K_M -c vm-opt  # one case only
+# API subset: options.cases = {test_id: [case_id,...]}; UI: ↻ on a case row
+qsieve status [-w 5]     # live: resident VRAM models, running case, queue
 qsieve leaderboard ; qsieve results -r <run_id> [-v]
 # or API (returns immediately, queued):
 curl -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
@@ -72,7 +75,9 @@ curl -X DELETE :8399/api/models/<name>    # archives benchmark data (restorable)
   timeouts silently zero scores.
 - **`verify_script`** runs in the case workspace; env:
   `QSIEVE_WORKSPACE`, `QSIEVE_TEST_DIR` (put verifiers here — the model
-  under test must not edit its own grader), `QSIEVE_RESPONSE_FILE`.
+  under test must not edit its own grader), `QSIEVE_RESPONSE_FILE`,
+  `QSIEVE_CASE_ID`, `QSIEVE_PARAMS_JSON` (the case's sampled params —
+  lets a verifier recompute the ground-truth answer for param cases).
   Emit `SCORE=<0..1>` or use exit code.
 - **Duplicate test ids**: first dir wins — `./tests/` (cwd) →
   `~/.local/share/quantsieve/tests/` → builtin. Shadowing is silent.

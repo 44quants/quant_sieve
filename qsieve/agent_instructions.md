@@ -66,7 +66,7 @@ in spirit and across repeats).
 | `regex` | pattern found anywhere in response | `pattern`, `full` (0=search,1=fullmatch), `ignore_case` (1), `dotall` (0), `multiline` (0) |
 | `json` | response parses as JSON | `type` (object/array), `required` (keys), `fields` (key=expected-value) |
 | `numeric` | LAST number in response ≈ expected — tolerates prose and sentences like "the fare is 7 crowns"; `(parenthesized)` annotations are ignored | `expected` (float) OR `expr` (python expr over params, e.g. `"a*b + c"`), `rel_tolerance` (0.01), `abs_tolerance`, `strip_parens` (1) |
-| `verify_script` | run bash in the case workspace | `command` (inline bash) — prints `SCORE=0.x` for partial credit, else exit 0=pass. Env: `$QSIEVE_WORKSPACE`, `$QSIEVE_RESPONSE_FILE` (model's final text), `$QSIEVE_TEST_DIR` |
+| `verify_script` | run bash in the case workspace | `command` (inline bash) — prints `SCORE=0.x` for partial credit, else exit 0=pass. Env: `$QSIEVE_WORKSPACE`, `$QSIEVE_RESPONSE_FILE` (model's final text), `$QSIEVE_TEST_DIR`, `$QSIEVE_CASE_ID`, `$QSIEVE_PARAMS_JSON` (sampled params — a verifier can recompute ground truth from them) |
 | `manual` | subjective — routes to human review queue | `rubric` (REQUIRED: scoring guide for reviewer), `reference` (model answer) |
 | `multi` | weighted combo | `graders:` list of nested graders, each may set `weight` |
 

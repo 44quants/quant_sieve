@@ -32,6 +32,7 @@ _JSON_ARR_RE = re.compile(r"\[.*\]", re.DOTALL)
 class GradeContext:
     workspace: Path | None = None          # dir the verify_script runs in
     test_dir: Path | None = None           # for resolving script paths
+    case_id: str = ""
     timeout_s: int = 120
     params: dict[str, Any] = field(default_factory=dict)
 
@@ -225,6 +226,8 @@ def _g_verify_script(g: GraderSpec, response: str, ctx: GradeContext) -> GradeRe
     workdir = ctx.workspace or tempfile.mkdtemp(prefix="qsieve-verify-")
     env = dict(os.environ)
     env["QSIEVE_WORKSPACE"] = str(workdir)
+    env["QSIEVE_CASE_ID"] = ctx.case_id
+    env["QSIEVE_PARAMS_JSON"] = json.dumps(ctx.params)
     if ctx.test_dir:
         env["QSIEVE_TEST_DIR"] = str(ctx.test_dir)
     resp_file = Path(workdir) / ".qsieve_response.txt"
