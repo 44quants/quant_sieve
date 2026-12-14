@@ -3433,14 +3433,13 @@ async function viewSpeedtest() {
     if (key === "tps") return m.perf?.avg_tps ?? null;
     if (key === "ttft") return m.perf?.avg_ttft_s ?? null;
     if (key === "slowest") return extremum(m, 1)?.[1].time_ms ?? null;
-    if (key === "fastest") return extremum(m, -1)?.[1].time_ms ?? null;
   };
   const cols = [
     { key: "model", label: "model" }, { key: "lap", label: "lap ⏱", cls: "num", tip: "projected lap — real times + field-median estimates for tests a model hasn't run (~ = estimated · keeps laps fair across coverage gaps)" },
     { key: "gap", label: "+gap", cls: "num", tip: "time behind the leader" },
-    { key: "tps", label: "t/s", cls: "num" }, { key: "ttft", label: "ttft s", cls: "num" },
+    { key: "tps", label: "t/s", cls: "num", tip: "avg tokens/sec — generation throughput once answering" },
+    { key: "ttft", label: "ttft s", cls: "num", tip: "avg time to first token — seconds until the model starts answering" },
     { key: "slowest", label: "slowest test", cls: "num" },
-    { key: "fastest", label: "fastest test", cls: "num" },
     { key: "n", label: "tests (cases)", cls: "num" },
   ];
   const tbl = el("table", { class: "speed-table" });
@@ -3482,7 +3481,7 @@ async function viewSpeedtest() {
     const isQual = m => kit.qualified(m) || m.model === liveCtx?.run.model;
     const partials = rows.filter(m => !isQual(m));
     const addRow = (m, partial) => {
-      const lap = kit.lap(m), slow = extremum(m, 1), fast = extremum(m, -1);
+      const lap = kit.lap(m), slow = extremum(m, 1);
       const isLive = liveCtx?.run.model === m.model;
       const isLeader = kit.leader?.m.model === m.model;
       const tr = el("tr", { class: (isLeader ? "leader " : "") + (isLive ? "live" : "")
@@ -3513,7 +3512,6 @@ async function viewSpeedtest() {
         el("td", { class: "num dim" }, m.perf?.avg_tps ?? "–"),
         el("td", { class: "num dim" }, m.perf?.avg_ttft_s ?? "–"),
         el("td", { class: "num dim" }, slow ? `${tName(slow[0])} ${fmtDur(slow[1].time_ms / 1000)}` : "–"),
-        el("td", { class: "num dim" }, fast ? `${tName(fast[0])} ${fmtDur(fast[1].time_ms / 1000)}` : "–"),
         el("td", { class: "num dim" }, lap
           ? `${lap.n} (${[...kit.timed(m)].reduce((a, t) => a + (m.tests[t].n || 0), 0)})` : "–"));
       tr.dataset.model = m.model;
