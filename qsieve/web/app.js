@@ -742,8 +742,6 @@ async function viewDashboard() {
   const cats = {};
   tests.forEach(t => { (cats[t.category] = cats[t.category] || []).push(t.id); });
 
-  app.append(el("div", { class: "page-head" }, el("h1", null, "Compare")));
-
   if (!lb.models.length) {
     app.append(el("div", { class: "card", style: "text-align:center;padding:50px" },
       el("p", { class: "dim" }, "No completed runs yet."),
@@ -1134,11 +1132,6 @@ async function viewTests() {
   setActiveNav("tests");
   app.innerHTML = "";
   const { tests, errors } = await api.get("/api/tests");
-  app.append(el("div", { class: "page-head" },
-    el("h1", null, "Tests", el("span", { class: "sub" }, `${tests.length} defined`)),
-    el("span", { class: "grow" }),
-    el("a", { class: "btn primary", href: "#/tests/new" }, "+ New test")));
-
   errors?.forEach(e => app.append(el("div", { class: "notice warn mono" }, e)));
 
   const gridBox = el("div");
@@ -1148,6 +1141,8 @@ async function viewTests() {
       if (action === "clear") { testsFilter.q = ""; testsFilter.sel = {}; }
       applyFilter();
     },
+    rowKids: [el("span", { class: "grow" }),
+      el("a", { class: "btn primary", href: "#/tests/new" }, "+ New test")],
   });
   app.append(bar.root);
   app.append(gridBox);
@@ -1666,7 +1661,6 @@ async function viewLaunch() {
   const preTests = hq.get("tests")?.split(",") || [];
   const preModels = hq.get("models")?.split(",") || [];
 
-  app.append(el("div", { class: "page-head" }, el("h1", null, "Launch benchmark")));
   const grid = el("div", { class: "launch-grid" });
   const left = el("div"), right = el("div");
 
@@ -2069,7 +2063,6 @@ async function viewRuns() {
   setActiveNav("runs");
   app.innerHTML = "";
   const { runs } = await api.get("/api/runs?limit=5000");
-  app.append(el("div", { class: "page-head" }, el("h1", null, "Runs")));
   const tbl = el("table");
   const arrows = {};
   const cols = [
@@ -2448,8 +2441,6 @@ async function viewReview() {
   setActiveNav("review");
   app.innerHTML = "";
   const { items } = await api.get("/api/review");
-  app.append(el("div", { class: "page-head" },
-    el("h1", null, "Human review", el("span", { class: "sub" }, `${plural(items.length, "case")} waiting`))));
   if (!items.length) {
     app.append(el("div", { class: "card empty-state" },
       el("img", { class: "empty-mark", src: "/logo.svg", alt: "" }),
