@@ -401,6 +401,16 @@ def relink(
     console.print(f"[green]moved {n} run(s)[/] {old} → {new}")
 
 
+@app.command()
+def carry_verdicts():
+    """Revive human verdicts masked by reruns — same rule the runner applies
+    live: latest row carries the earlier verdict when the stored response is
+    identical; diverged responses stay in the review queue."""
+    cfg, db, *_ = _ctx()
+    n = db.carry_verdicts()
+    console.print(f"[green]carried {n} verdict(s)[/]" if n else "[dim]nothing to carry[/]")
+
+
 # ------------------------------------------------------------------ leaderboard
 
 @app.command()

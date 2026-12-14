@@ -8,6 +8,7 @@ i.e. a human review always overrides the deterministic grader.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import uuid
@@ -376,6 +377,45 @@ class DB:
             m = registry_name(r["model"])
             counts[m] = counts.get(m, 0) + 1
         return counts
+
+    def carry_verdicts(self) -> int:
+        """Backfill: revive human verdicts masked by reruns. For every
+        (model, test, case) whose latest completed-run row lacks
+        score_human, find the most recent earlier verdict and copy it when
+        the stored response is identical — the same rule the runner applies
+        live. Returns the number of rows updated."""
+        from .engine.aliases import registry_name
+        norm = lambda t: " ".join((t or "").split())
+        rows = self._q(
+            """SELECT c.id, c.response, c.status, c.score_human, c.human_note,
+                      c.test_id, c.case_id, c.run_id, r.model, r.created_at
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE r.status = 'completed'
+               ORDER BY r.created_at, c.id"""
+        )
+        latest: dict[tuple, sqlite3.Row] = {}
+        verdict: dict[tuple, sqlite3.Row] = {}
+        for r in rows:
+            k = (registry_name(r["model"]), r["test_id"], r["case_id"])
+            latest[k] = r
+            if r["score_human"] is not None:
+                verdict[k] = r
+        n = 0
+        for k, l in latest.items():
+            v = verdict.get(k)
+            if (not v or l["score_human"] is not None
+                    or l["status"] in ("error", "timeout", "aborted")
+                    or norm(l["response"]) != norm(v["response"])):
+                continue
+            note = re.sub(r"\s*\[carried from run [a-f0-9]+\]", "",
+                          (v["human_note"] or "")).strip()
+            tag = f"[carried from run {v['run_id'][:8]}]"
+            self._x(
+                "UPDATE case_results SET score_human = ?, human_note = ?, status = 'scored' WHERE id = ?",
+                (v["score_human"], f"{note} {tag}".strip(), l["id"]),
+            )
+            n += 1
+        return n
 
     def run_pending(self, run_id: str) -> bool:
         row = self._one(

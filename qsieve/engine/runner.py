@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import queue
 import random
+import re
 import shutil
 import threading
 from dataclasses import dataclass, replace
@@ -331,7 +332,8 @@ class Runner:
                         if prev and _norm_text(chat.text) == _norm_text(prev["response"]):
                             fields["status"] = "scored"
                             fields["score_human"] = prev["score_human"]
-                            note = (prev["human_note"] or "").strip()
+                            note = re.sub(r"\s*\[carried from run [a-f0-9]+\]",
+                                          "", prev["human_note"] or "").strip()
                             tag = f"[carried from run {prev['run_id'][:8]}]"
                             fields["human_note"] = f"{note} {tag}".strip()
                     finally:
