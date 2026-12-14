@@ -2726,7 +2726,25 @@ async function viewTimetrial() {
   const ring = sEl("svg", { viewBox: `${VBX} ${VBY} ${VBW} ${VBH}`, preserveAspectRatio: "none", class: "tk-svg" },
     sEl("path", { d: trackD, class: "tk-ring-base" }), segG, finG, labG, measure);
   const racerBox = el("div", { class: "tk-racers" });
-  const trackBox = el("div", { class: "tk-track" }, ring, racerBox);
+  // infield clock: real elapsed wall time under a live run, the virtual lap
+  // clock under a replay — frozen at the flag, hidden on an idle track
+  const clockT = el("div", { class: "tk-clock-t" });
+  const clockS = el("div", { class: "tk-clock-s" });
+  const clockBox = el("div", { class: "tk-clock" }, clockT, clockS);
+  const trackBox = el("div", { class: "tk-track" }, ring, clockBox, racerBox);
+  const fmtClock = s => {
+    s = Math.max(0, Math.round(+s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}`
+             : `${m}:${String(sec).padStart(2, "0")}`;
+  };
+  function paintClock(sec, sub) {
+    if (sec == null) { clockBox.style.display = "none"; return; }
+    clockBox.style.display = "block";   // class defaults to hidden
+    clockT.textContent = fmtClock(sec);
+    clockS.innerHTML = "";
+    if (sub) appx(clockS, sub);
+  }
 
   // fuel — one gauge row per racer, each with its ⛽ icon, name, count and
   // the test currently burning; the first row doubles as the live gauge
@@ -3073,6 +3091,7 @@ async function viewTimetrial() {
     mainFuel.nm.textContent = ""; mainFuel.t.textContent = "";
     fuelColor(mainFuel, "");
     paintCart(null);
+    paintClock(null);
     statusLine.textContent = "Tick models below, then hit replay";
     paintIdleTrack();
     renderRows(); paintBtn();
@@ -3146,6 +3165,7 @@ async function viewTimetrial() {
         appx(statusLine, el("span", null, "🏁"), ` ${fin.run.model} — finished`);
         clearExtras();                 // pace bots leave the track
         paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
+        paintClock(fin.doneMs / 1000, "🏁 finished");
         // freeze the tank: nothing is burning once the run is done
         paintFuel(fin.caseStates.map(() => "scored"), null, fin.caseMs,
           null, 0, null, RACER_COLORS[0]);
@@ -3296,6 +3316,8 @@ async function viewTimetrial() {
        ...[...liveExtras.values()].map(r => ({ el: r.fuel.el, rem: r._rem, tot: r.total }))]
         .sort((a, b) => a.rem - b.rem || a.tot - b.tot)
         .forEach(x => rowsBox.append(x.el));
+      paintClock(elapsed / 1000,
+        [el("span", { class: "live-dot" }, "●"), " live — wall clock"]);
       const gt = liveCtx.rival ? kit.proj(liveCtx.rival.m, liveCtx.tids) : 0;
       statusLine.innerHTML = "";
       appx(statusLine, el("span", null, el("span", { class: "live-dot" }, "●"), el("span", { class: "status running" }, " live")),
@@ -3312,6 +3334,8 @@ async function viewTimetrial() {
     } else if (mode === "replay" && replayCtx) {
       const p = Math.min(1, (Date.now() - replayCtx.start) / replayCtx.dur);
       const vT = p * replayCtx.maxT;
+      paintClock(vT / 1000,
+        `lap time — replay ×${(replayCtx.maxT / replayCtx.dur).toFixed(1)}`);
       paintTrack(replayCtx.segs);
       const finished = p >= 1;
       const visible = replayCtx.racers.filter(r => !r.hidden);
@@ -3346,6 +3370,8 @@ async function viewTimetrial() {
         - (b.total - Math.min(vT, b.total)) || a.total - b.total)
         .forEach(r => rowsBox.append(r.fuel.el));
       if (finished) {
+        paintClock(winner.total / 1000,
+          replayCtx.single ? "final lap" : `winning lap — ${winner.name}`);
         statusLine.innerHTML = "";
         if (replayCtx.single) {
           const beat = replayCtx.ghostTotal && winner.total < replayCtx.ghostTotal;
