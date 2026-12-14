@@ -224,6 +224,13 @@ button.chip:hover { border-color: var(--accent); }
 .modal-head button { flex-shrink: 0; }
 .lb-cell { cursor: pointer; }
 .lb-cell:hover { background: rgba(94,234,212,0.06); }
+/* a leaderboard row's leading identity cells (model → overall) are one
+   click-target — hovering any highlights the whole pick block */
+.table-scroll tbody td.pick { cursor: pointer; }
+.table-scroll tbody tr:has(> td.pick:hover) > td.pick {
+  background: rgba(94,234,212,0.06);
+  box-shadow: inset 0 -1px 0 rgba(94,234,212,0.25), inset 0 1px 0 rgba(94,234,212,0.25);
+}
 
 /* modal cases preview */
 .modal-cases { margin-top: 10px; }

@@ -964,13 +964,13 @@ async function viewDashboard() {
       }).forEach(m => {
         const { overall, anyHuman } = agg(m);
         const tr = el("tr", null,
-          el("td", null, el("span", { class: "model-name" }, m.model),
+          el("td", { class: "pick" }, el("span", { class: "model-name" }, m.model),
             gone(m.model) ? goneMark() : null),
-          el("td", { class: "hide-sm" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
-          el("td", { class: "num dim hide-sm" }, m.meta?.parameter_size || "?"),
-          el("td", { class: "num dim hide-sm" }, m.perf?.avg_tps ?? "–"),
-          el("td", { class: "num dim hide-sm" }, m.perf?.avg_ttft_s ?? "–"),
-          el("td", { class: "num overall", "data-tip": "mean of category means over visible tests" },
+          el("td", { class: "hide-sm pick" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
+          el("td", { class: "num dim hide-sm pick" }, m.meta?.parameter_size || "?"),
+          el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_tps ?? "–"),
+          el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_ttft_s ?? "–"),
+          el("td", { class: "num overall pick", "data-tip": "mean of category means over visible tests" },
             el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall)),
             anyHuman ? ovMark("some case scores overridden by human review / judge") : null),
           colTests.map(ct => {
@@ -989,7 +989,6 @@ async function viewDashboard() {
             td.onclick = e => { e.stopPropagation(); location.hash = "#/timetrial"; };
             return td;
           })());
-        tr.style.cursor = "pointer";
         tr.dataset.tip = "click to spotlight this model in the vertical view";
         tr.onclick = () => {
           lbFilter.models = new Set([m.model]);
