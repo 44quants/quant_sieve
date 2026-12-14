@@ -620,7 +620,7 @@ function testFilterBar({ tests, filter, onChange, rowKids = [] }) {
     placeholder: "filter tests by name — comma-separates several",
     value: filter.q, class: "lb-search",
   });
-  const clearBtn = el("button", { class: "chip", type: "button" },
+  const clearBtn = el("button", { class: "chip clear-filters", type: "button" },
     el("span", { class: "clear-x" }, "✕"), " clear filters");
   const chipsBox = el("div", { class: "facet-row" });
 
