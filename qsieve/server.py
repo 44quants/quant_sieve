@@ -237,7 +237,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             if path.startswith("/api/") or req.method != "GET":
                 return JSONResponse({"detail": "unauthorized — run "
                                             "`qsieve token` for the API token"}, 401)
-            return RedirectResponse("/login")
+            # keep ?token= through the redirect — login.html trades it
+            return RedirectResponse(
+                "/login" + (f"?{req.url.query}" if req.url.query else ""))
         return await call_next(req)
 
     @app.get("/api/health")
