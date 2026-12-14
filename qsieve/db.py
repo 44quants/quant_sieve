@@ -69,6 +69,15 @@ CREATE TABLE IF NOT EXISTS model_archive (
     model TEXT PRIMARY KEY,
     archived_at TEXT NOT NULL
 );
+
+-- free-form model notes; run_id optionally anchors a note to one run
+CREATE TABLE IF NOT EXISTS model_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model TEXT NOT NULL,
+    run_id TEXT,
+    note TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 """
 
 
@@ -293,6 +302,80 @@ class DB:
             "UPDATE case_results SET score_human = ?, human_note = ?, status = 'scored' WHERE id = ?",
             (max(0.0, min(100.0, float(score))), note, result_id),
         )
+
+    def prev_human_verdict(
+        self, model: str, test_id: str, case_id: str, run_id: str
+    ) -> dict | None:
+        """Latest human verdict for (model, test, case) in runs completed
+        BEFORE run_id — used to carry the verdict across deterministic
+        reruns (runner compares the stored response, not just the score)."""
+        from .engine.aliases import registry_name
+        rows = self._q(
+            """SELECT c.response, c.score_human, c.human_note, c.run_id, r.model AS rmodel
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE c.test_id = ? AND c.case_id = ? AND c.score_human IS NOT NULL
+                 AND r.status = 'completed'
+                 AND r.created_at < (SELECT created_at FROM runs WHERE id = ?)
+               ORDER BY r.created_at DESC, c.id DESC""",
+            (test_id, case_id, run_id),
+        )
+        for r in rows:
+            if registry_name(r["rmodel"]) == registry_name(model):
+                return dict(r)
+        return None
+
+    # ------------------------------------------------------------ model notes
+
+    def add_model_note(self, model: str, note: str, run_id: str | None = None) -> int:
+        self._x(
+            "INSERT INTO model_notes (model, run_id, note, created_at) VALUES (?,?,?,?)",
+            (model, run_id, note.strip(), _now()),
+        )
+        return self._one("SELECT last_insert_rowid() AS id")["id"]
+
+    def model_notes(self, model: str) -> list[dict]:
+        """The model's human-written log: free notes + every human/judge
+        note attached to its case results, newest first. Case notes carry
+        the run + case they were judged on — a model-level remarks feed."""
+        from .engine.aliases import registry_name
+        want = registry_name(model)
+        out: list[dict] = []
+        for r in self._q(
+            "SELECT id, model, run_id, note, created_at FROM model_notes"
+        ):
+            if registry_name(r["model"]) == want:
+                out.append({"kind": "note", "id": r["id"], "note": r["note"],
+                            "run_id": r["run_id"], "created_at": r["created_at"]})
+        for r in self._q(
+            """SELECT c.test_id, c.case_id, c.score_human, c.human_note,
+                      c.run_id, c.created_at, r.model AS rmodel
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE c.human_note IS NOT NULL AND c.human_note != ''
+                 AND r.model NOT IN (SELECT model FROM model_archive)"""
+        ):
+            if registry_name(r["rmodel"]) == want:
+                out.append({"kind": "case", "note": r["human_note"],
+                            "run_id": r["run_id"], "created_at": r["created_at"],
+                            "test_id": r["test_id"], "case_id": r["case_id"],
+                            "score_human": r["score_human"]})
+        out.sort(key=lambda n: n["created_at"], reverse=True)
+        return out
+
+    def note_counts(self) -> dict[str, int]:
+        """notes per (canonical) model — free notes + case notes."""
+        from .engine.aliases import registry_name
+        counts: dict[str, int] = {}
+        for r in self._q("SELECT model FROM model_notes"):
+            m = registry_name(r["model"])
+            counts[m] = counts.get(m, 0) + 1
+        for r in self._q(
+            """SELECT r.model FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE c.human_note IS NOT NULL AND c.human_note != ''
+                 AND r.model NOT IN (SELECT model FROM model_archive)"""
+        ):
+            m = registry_name(r["model"])
+            counts[m] = counts.get(m, 0) + 1
+        return counts
 
     def run_pending(self, run_id: str) -> bool:
         row = self._one(

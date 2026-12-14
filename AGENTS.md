@@ -64,6 +64,19 @@ uv run qsieve results -r <run_id> [-v]     # per-case scores + responses
 curl -H "$H" :8399/api/leaderboard
 ```
 
+**Human verdicts carry across reruns**: tests pin `temperature:0.0 +
+seed:42`, so when a rerun reproduces the exact response a human (or the
+judge) already scored, the runner copies `score_human` + note onto the new
+row (tagged `[carried from run <id8>]`) and marks it `scored` — no
+re-review. A diverged response lands in `needs_review` as before.
+
+**Model notes** — free remarks + the gathered review feed per model:
+
+```bash
+curl -H "$H" :8399/api/models/<name>/notes
+curl -H "$H" -X POST :8399/api/models/<name>/notes -d '{"note":"...", "run_id":"<optional>"}'
+```
+
 ### Judge cases needing review
 
 Cases a deterministic grader can't decide land in the review queue

@@ -192,6 +192,76 @@ function confirmBox(msg, { danger = false, ok = "confirm", title = "are you sure
   });
 }
 
+// model notes — free remarks + the gathered human/judge case-note feed
+async function notesModal(model) {
+  const { card, close } = showModal(el("div", { class: "loading" }, "loading…"));
+  const [nd, rd] = await Promise.all([
+    api.get(`/api/models/${encodeURIComponent(model)}/notes`).catch(() => null),
+    api.get("/api/runs?limit=200").catch(() => null),
+  ]);
+  const notes = nd?.notes || [];
+  const myRuns = (rd?.runs || []).filter(r => r.model === model);
+
+  const runSel = el("select", null,
+    el("option", { value: "" }, "general note"),
+    myRuns.map(r => el("option", { value: r.id },
+      `run ${r.id.slice(0, 8)} · ${(r.created_at || "").slice(0, 10)}`)));
+  const ta = el("textarea", { class: "note-ta", rows: 3,
+    placeholder: "remark about this model — quirks, strengths, where it fails…" });
+  const list = el("div", { class: "notes-list" });
+  const paint = () => {
+    list.innerHTML = "";
+    if (!notes.length)
+      list.append(el("div", { class: "dim", style: "padding:10px 0" },
+        "no remarks yet — review notes land here too"));
+    for (const n of notes) {
+      const meta = el("div", { class: "note-meta dim" },
+        (n.created_at || "").slice(0, 16).replace("T", " "),
+        " · ", n.run_id
+          ? el("a", { href: "#/run/" + n.run_id, onclick: () => close() },
+              `run ${n.run_id.slice(0, 8)}`)
+          : "general",
+        n.kind === "case" ? ` · ${n.test_id}/${n.case_id}` : "");
+      list.append(el("div", { class: "note-entry" },
+        el("div", { class: "note-top" },
+          n.kind === "case"
+            ? el("span", { class: "chip score-chip " + scoreClass(n.score_human) },
+                n.score_human != null ? Math.round(n.score_human) : "—")
+            : el("span", { class: "chip" }, "note"),
+          meta),
+        el("div", { class: "note-txt" }, n.note)));
+    }
+  };
+  paint();
+  card.innerHTML = "";
+  appx(card,
+    el("div", { class: "modal-head" },
+      el("div", { style: "font-weight:600" }, `🗒 ${model}`),
+      el("button", { class: "chip", type: "button", onclick: () => close() }, "✕")),
+    el("div", { class: "note-add" }, ta,
+      el("div", { class: "btn-row", style: "justify-content:space-between" },
+        runSel,
+        el("button", { class: "primary", type: "button", onclick: async () => {
+          const v = ta.value.trim();
+          if (!v) return;
+          await api.post(`/api/models/${encodeURIComponent(model)}/notes`,
+            { note: v, run_id: runSel.value || null });
+          notes.unshift({ kind: "note", note: v, run_id: runSel.value || null,
+                          created_at: new Date().toISOString().slice(0, 19) });
+          ta.value = "";
+          paint();
+          toast("note saved");
+        } }, "add note"))),
+    list);
+}
+
+function notesChip(m) {
+  return el("a", { class: "notes-chip",
+    "data-tip": "model notes — remarks + review feed",
+    onclick: e => { e.stopPropagation(); notesModal(m.model); } },
+    "🗒", m.n_notes ? ` ${m.n_notes}` : "");
+}
+
 // leaderboard cell → test details + rerun
 let _modelsCache = null;
 async function ollamaModels() {
@@ -964,7 +1034,7 @@ async function viewDashboard() {
         const { overall, anyHuman } = agg(m);
         const tr = el("tr", null,
           el("td", { class: "pick" }, el("span", { class: "model-name" }, m.model),
-            gone(m.model) ? goneMark() : null),
+            gone(m.model) ? goneMark() : null, notesChip(m)),
           el("td", { class: "hide-sm pick" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm pick" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_tps ?? "–"),
@@ -3498,7 +3568,7 @@ async function viewSpeedtest() {
               paintBtn(); } })),
         el("td", null,
           el("span", { class: "model-name" },
-            isLeader ? "🏆 " : "", m.model),
+            isLeader ? "🏆 " : "", m.model), notesChip(m),
           isLive ? el("span", { class: "tk-livetag" },
             el("span", { class: "run-dot running" }, "●"),
             el("span", { class: "tk-livetxt" }, " live")) : null),

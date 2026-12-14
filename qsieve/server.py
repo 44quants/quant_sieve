@@ -68,6 +68,11 @@ class PullBody(BaseModel):
     name: str
 
 
+class NoteBody(BaseModel):
+    note: str
+    run_id: str | None = None
+
+
 class JudgeBody(BaseModel):
     model: str
     result_ids: list[int] | None = None
@@ -304,6 +309,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "A tag renamed/deleted in ollama leaves results under the old name — visible in GET /api/models 'missing'",
                     "POST /api/models/relink {old:'<old name>', new:'<existing tag>'} — moves all runs onto the new tag",
                     "or DELETE /api/models/<old name> — archives the orphaned history (works even though ollama 404s)",
+                    "GET /api/models/<name>/notes — the model's remarks feed: free notes + human/judge case notes (each with run_id + test/case)",
+                    "POST /api/models/<name>/notes {note, run_id?} — attach a general or run-anchored note",
+                    "rerun note: a human verdict carries onto a rerun when the new response is identical (tests pin temp 0 + seed); a diverged response goes back to needs_review",
                 ],
                 "judge_pending": [
                     "GET /api/review — list needs_review cases from the latest run per model+test only (a re-run supersedes older pending; rubric+reference attached)",
@@ -614,6 +622,20 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "shared_with": shared.get(rep.get("name"), []),
             })
         return {"models": rows, "missing": missing}
+
+    # ---- model notes: free remarks + the gathered human-review feed
+
+    @app.get("/api/models/{name}/notes")
+    def model_notes(name: str):
+        return {"notes": state.db.model_notes(registry_name(name))}
+
+    @app.post("/api/models/{name}/notes")
+    def add_model_note(name: str, body: NoteBody):
+        note = body.note.strip()
+        if not note:
+            raise HTTPException(400, "note required")
+        nid = state.db.add_model_note(registry_name(name), note, body.run_id)
+        return {"id": nid}
 
     # ---- registry browse + pull
 
@@ -1029,11 +1051,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
         rows = state.db.leaderboard()
         categories = {tid: t.category for tid, t in state.tests.items()}
+        ncounts = state.db.note_counts()
         models: dict[str, dict] = {}
         for r in rows:
             m = models.setdefault(r["model"], {
                 "model": r["model"],
                 "meta": json.loads(r.get("model_meta_json") or "{}"),
+                "n_notes": ncounts.get(r["model"], 0),
                 "tests": {},
                 "_tps": [], "_ttft": [], "_timeouts": 0, "_cases": 0,
             })

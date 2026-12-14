@@ -237,6 +237,23 @@ button.chip:hover { border-color: var(--accent); }
   box-shadow: inset 0 -1px 0 rgba(94,234,212,0.25), inset 0 1px 0 rgba(94,234,212,0.25);
 }
 
+/* model notes — chip on model cells + the remarks modal */
+.notes-chip { margin-left: 7px; color: var(--dim); font-size: 11px; cursor: pointer;
+  text-decoration: none; opacity: .7; }
+.notes-chip:hover { opacity: 1; color: var(--fg); }
+.note-add { margin-top: 10px; }
+.note-ta { width: 100%; resize: vertical; background: var(--bg, #0b0f14);
+  color: var(--fg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 9px; font: inherit; font-size: 12px; }
+.note-add .btn-row { margin-top: 7px; }
+.notes-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+.note-entry { border: 1px solid var(--line); border-radius: 7px; padding: 7px 10px; }
+.note-top { display: flex; align-items: baseline; gap: 8px; }
+.note-meta { font-size: 10.5px; }
+.note-meta a { color: var(--accent); text-decoration: none; }
+.note-meta a:hover { text-decoration: underline; }
+.note-txt { margin-top: 4px; font-size: 12px; white-space: pre-wrap; }
+
 /* modal cases preview */
 .modal-cases { margin-top: 10px; }
 .modal-case { border: 1px solid var(--line); border-radius: 6px; margin-bottom: 4px; }

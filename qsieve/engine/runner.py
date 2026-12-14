@@ -53,6 +53,11 @@ class EventBus:
                 pass
 
 
+def _norm_text(t: str | None) -> str:
+    """Whitespace-insensitive compare for verdict carry — content must match."""
+    return " ".join((t or "").split())
+
+
 @dataclass
 class RunJob:
     test_ids: list[str]
@@ -316,6 +321,19 @@ class Runner:
                         if res.score is not None:
                             fields["score_auto"] = round(res.score * 100, 2)
                         fields["grader_detail_json"] = res.detail
+                        # carry a human verdict across reruns when the new
+                        # response is identical — tests pin temp 0 + a fixed
+                        # seed, so a rerun normally reproduces the text it
+                        # was judged on. A diverged response still lands in
+                        # the review queue.
+                        prev = self.db.prev_human_verdict(
+                            job.model, spec.id, case.id, run_id)
+                        if prev and _norm_text(chat.text) == _norm_text(prev["response"]):
+                            fields["status"] = "scored"
+                            fields["score_human"] = prev["score_human"]
+                            note = (prev["human_note"] or "").strip()
+                            tag = f"[carried from run {prev['run_id'][:8]}]"
+                            fields["human_note"] = f"{note} {tag}".strip()
                     finally:
                         if workdir:
                             shutil.rmtree(workdir, ignore_errors=True)
