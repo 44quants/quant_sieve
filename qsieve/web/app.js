@@ -2708,11 +2708,12 @@ let stSort = { key: "lap", dir: 1 };
 async function viewSpeedtest() {
   setActiveNav("speedtest");
   app.innerHTML = "";
-  const [lb, testsD, pacerD, runsD] = await Promise.all([
+  const [lb0, testsD, pacerD, runsD] = await Promise.all([
     api.get("/api/leaderboard"), api.get("/api/tests"),
     api.get("/api/pacer").catch(() => ({ pacer: {} })),
     api.get("/api/runs?limit=100").catch(() => ({ runs: [] }))]);
-  const tests = testsD.tests || [], pacer = pacerD.pacer || {};
+  let lb = lb0, pacer = pacerD.pacer || {};   // refetched when a run ends
+  const tests = testsD.tests || [];
   const tName = id => id.replace(/^(en|pl|agentic)-/, "");
   const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
 
@@ -2763,7 +2764,7 @@ async function viewSpeedtest() {
         || ranked.find(x => x.m.model !== model) || null,
     };
   }
-  const allKit = makeKit(null);
+  let allKit = makeKit(null);   // rebuilt when fresh results land
   let kit = allKit;
 
   // ---- track: stadium ring ---------------------------------------------------
@@ -3248,6 +3249,14 @@ async function viewSpeedtest() {
       livePending = queued || null;
       const fin = liveCtx;
       liveCtx = null;                  // clear FIRST so the table drops its ●
+      if (fin) {                       // the run just wrote results — refresh
+        const [nl, np] = await Promise.all([   // before the table repaints
+          api.get("/api/leaderboard").catch(() => null),
+          api.get("/api/pacer").catch(() => null)]);
+        if (nl?.models) lb = nl;
+        if (np?.pacer) pacer = np.pacer;
+        allKit = makeKit(null);
+      }
       setScope(null);
       if (mode === "live") {           // chequered flag — hold the final frame
         statusLine.innerHTML = "";
@@ -3255,6 +3264,8 @@ async function viewSpeedtest() {
         clearExtras();                 // pace bots leave the track
         paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
         paintClock(fin.doneMs / 1000, "🏁 finished");
+        mainFuel.nm.innerHTML = "";    // strip keeps the result, drops "live"
+        appx(mainFuel.nm, "🏁 ", fin.run.model);
         // freeze the tank: nothing is burning once the run is done
         paintFuel(fin.caseStates.map(s =>
           ["error", "timeout", "aborted"].includes(s) ? s : "scored"),
