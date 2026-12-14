@@ -890,10 +890,8 @@ async function viewDashboard() {
   const visibleIds = new Set();
   const agg = m => {
     const byCat = {};
-    let anyHuman = false, nHuman = 0;
     for (const [tid, cell] of Object.entries(m.tests)) {
       if (!visibleIds.has(tid)) continue;
-      if (cell.n_human) { anyHuman = true; nHuman += cell.n_human; }
       (byCat[cell.category] = byCat[cell.category] || []).push(cell.score);
     }
     const catAvg = {};
@@ -903,7 +901,7 @@ async function viewDashboard() {
     }
     const allCat = Object.values(catAvg).filter(v => v != null);
     const overall = allCat.length ? allCat.reduce((a, b) => a + b, 0) / allCat.length : null;
-    return { catAvg, overall, anyHuman, nHuman };
+    return { catAvg, overall };
   };
 
   // Speedtest column — projected lap over the visible tests: the model's real
@@ -1036,7 +1034,7 @@ async function viewDashboard() {
         const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
         return lbSort.dir * d || a.model.localeCompare(b.model);
       }).forEach(m => {
-        const { overall, nHuman } = agg(m);
+        const { overall } = agg(m);
         const tr = el("tr", null,
           el("td", { class: "pick" }, el("span", { class: "model-name" }, m.model),
             gone(m.model) ? goneMark() : null),
@@ -1045,8 +1043,7 @@ async function viewDashboard() {
           el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_tps ?? "–"),
           el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_ttft_s ?? "–"),
           el("td", { class: "num overall pick", "data-tip": "mean of category means over visible tests" },
-            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall)),
-            nHuman ? ovMark(`${plural(nHuman, "case")} scored by human review / judge`, nHuman) : null),
+            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
             const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
@@ -1137,10 +1134,9 @@ async function viewDashboard() {
       tbody.append(el("tr", { class: "vcat-head" },
         el("th", null, "overall"),
         models.map(m => {
-          const a = agg(m);
+          const v = agg(m).overall;
           return el("td", { class: "num" },
-            el("span", { class: "score-num " + scoreClass(a.overall) }, fmtScore(a.overall)),
-            a.nHuman ? ovMark(`${plural(a.nHuman, "case")} scored by human review / judge`, a.nHuman) : null);
+            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)));
         })));
       const groups = [];
       colTests.forEach(ct => {
