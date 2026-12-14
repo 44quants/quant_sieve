@@ -2878,8 +2878,13 @@ async function viewTimetrial() {
   // fuel ticks — reversed: remaining fuel left, spent husks right, the burn
   // tick splits amber→husk at burnFrac so the wet edge = the bot's position.
   // Ticks persist across frames (rebuild only on state change — no strobing).
+  // Burnt shells tint by case score (good/mid/bad = scoreClass buckets) so a
+  // slow-but-accurate lap reads green even when the gasoline was slow-burning;
+  // scoreless shells (needs_review, synth rows) stay neutral amber, hard
+  // failures (error/timeout/aborted) stay loud red.
+  const shellCls = s => s == null ? "" : s >= 70 ? " good" : s >= 40 ? " mid" : " bad";
   const fuelStates = new WeakMap();
-  function paintTicks(g, states, caseMs, burnFrac, color) {
+  function paintTicks(g, states, caseMs, burnFrac, color, scores) {
     let st = fuelStates.get(g);
     const sig = states.join();
     if (!st || st.sig !== sig) {
@@ -2892,7 +2897,8 @@ async function viewTimetrial() {
       const s = states[i];
       tick.className = s === "running" ? "burn"
                 : s === "pending" || s === "queued" ? ""
-                : ["error", "timeout", "aborted"].includes(s) ? "spent dead" : "spent";
+                : ["error", "timeout", "aborted"].includes(s) ? "spent dead"
+                : "spent" + shellCls(scores?.[i]);
       tick.style.flexGrow = (caseMs?.[i] ?? 1).toFixed(0);
       const f = 100 - Math.min(1, Math.max(0, burnFrac || 0)) * 100;
       tick.style.background =
@@ -2900,14 +2906,12 @@ async function viewTimetrial() {
           ? `linear-gradient(90deg, ${color || "#f59e0b"} ${f}%, color-mix(in srgb, ${color || "#fbbf24"} 5%, transparent) ${f}%)`
         : color && (s === "pending" || s === "queued")
           ? `linear-gradient(180deg, ${color}, color-mix(in srgb, ${color} 72%, #000))`
-        : color && s === "spent"
-          ? `color-mix(in srgb, ${color} 9%, transparent)`
-        : "";   // dead keeps its red class tint; colorless uses amber classes
+        : "";   // husks: CSS score tints (or amber/dead fallbacks)
     });
     return states.filter(s => ["pending", "queued", "running"].includes(s)).length;
   }
-  function paintFuel(states, names, caseMs, burnFrac, overMs, burnTid, color) {
-    const left = paintTicks(mainFuel.g, states, caseMs, burnFrac, color);
+  function paintFuel(states, names, caseMs, burnFrac, overMs, burnTid, color, scores) {
+    const left = paintTicks(mainFuel.g, states, caseMs, burnFrac, color, scores);
     const remMs = states.reduce((a, s, i) => a + (caseMs?.[i] ?? 0) *
       (s === "running" ? Math.max(0, 1 - (burnFrac || 0))
        : ["pending", "queued"].includes(s) ? 1 : 0), 0);
@@ -2974,7 +2978,8 @@ async function viewTimetrial() {
         const real = [];
         cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
           { tid: liveCtx.tids[i], name: `${tName(liveCtx.tids[i])}/${c.case_id}`,
-            ms: c.duration_ms || 1000, status: c.status })));
+            ms: c.duration_ms || 1000, status: c.status,
+            score: c.score_human ?? c.score_auto })));
         if (real.length) r.caseRows = real;
       });
     });
@@ -3017,7 +3022,8 @@ async function viewTimetrial() {
       const real = [];
       cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
         { tid: tids[i], name: `${tName(tids[i])}/${c.case_id}`,
-          ms: c.duration_ms || 1000, status: c.status })));
+          ms: c.duration_ms || 1000, status: c.status,
+          score: c.score_human ?? c.score_auto })));
       if (real.length) r.caseRows = real;
     });
     return r;
@@ -3137,6 +3143,7 @@ async function viewTimetrial() {
       segs: tids.map(tid => ({ id: tid,
         ms: (byTest[tid] || []).reduce((a, c) => a + (c.duration_ms ?? exp(c)), 0) || 1000 })),
       caseStates: cases.map(c => c.status),
+      caseScores: cases.map(c => c.score_human ?? c.score_auto),
       caseNames: cases.map(c => `${tName(c.test_id)}/${c.case_id}`),
       caseMs: cases.map(c => c.duration_ms ?? exp(c)),
       curExp: runningCase ? exp(runningCase) : 0,
@@ -3167,8 +3174,9 @@ async function viewTimetrial() {
         paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
         paintClock(fin.doneMs / 1000, "🏁 finished");
         // freeze the tank: nothing is burning once the run is done
-        paintFuel(fin.caseStates.map(() => "scored"), null, fin.caseMs,
-          null, 0, null, RACER_COLORS[0]);
+        paintFuel(fin.caseStates.map(s =>
+          ["error", "timeout", "aborted"].includes(s) ? s : "scored"),
+          null, fin.caseMs, null, 0, null, RACER_COLORS[0], fin.caseScores);
       } else if (queued) {
         statusLine.textContent = `⧖ next on the grid — ${queued.model} (${JSON.parse(queued.test_ids_json || "[]").length} tests)`;
       } else if (mode !== "replay" && mode !== "done") {
@@ -3209,7 +3217,8 @@ async function viewTimetrial() {
       r.caseRows = [];
       cells.forEach((d, i) => (d?.cases || []).forEach(c => r.caseRows.push(
         { tid: r.tids[i], name: `${tName(r.tids[i])}/${c.case_id}`,
-          ms: c.duration_ms || 1000, status: c.status })));
+          ms: c.duration_ms || 1000, status: c.status,
+          score: c.score_human ?? c.score_auto })));
     }));
     clearExtras();
     const rk = makeKit(new Set(base));
@@ -3264,16 +3273,16 @@ async function viewTimetrial() {
   // a racer's fuel walk at virtual lap-time vT — states + the burning tick
   function racerFuel(caseRows, vT) {
     let acc = 0, burnI = -1, burnStart = 0;
-    const states = [], names = [], ms = [];
+    const states = [], names = [], ms = [], scores = [];
     caseRows.forEach(c => {
-      ms.push(c.ms); names.push(c.name);
+      ms.push(c.ms); names.push(c.name); scores.push(c.score ?? null);
       if (vT >= acc + c.ms)
         states.push(["error", "timeout", "aborted"].includes(c.status) ? "error" : "scored");
       else if (vT > acc) { states.push("running"); burnI = states.length - 1; burnStart = acc; }
       else states.push("pending");
       acc += c.ms;
     });
-    return { states, names, ms, burnI, burnStart };
+    return { states, names, ms, scores, burnI, burnStart };
   }
 
   // ---- 500ms heartbeat ---------------------------------------------------
@@ -3302,7 +3311,7 @@ async function viewTimetrial() {
         r.fuel.t.textContent = done
           ? `🏁 ${fmtDur(r.total / 1000)}`
           : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
-        const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color);
+        const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color, f.scores);
         r.fuel.n.textContent = `${left}/${f.states.length}`;
         paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
           f.burnI >= 0 ? el("span",
@@ -3330,7 +3339,7 @@ async function viewTimetrial() {
       paintFuel(liveCtx.caseStates, liveCtx.caseNames, liveCtx.caseMs,
         liveCtx.hasRunning ? burnFrac : null,
         Math.max(0, caseElapsed - (liveCtx.curExp || 0)), liveCtx.curTid,
-        RACER_COLORS[0]);
+        RACER_COLORS[0], liveCtx.caseScores);
     } else if (mode === "replay" && replayCtx) {
       const p = Math.min(1, (Date.now() - replayCtx.start) / replayCtx.dur);
       const vT = p * replayCtx.maxT;
@@ -3354,9 +3363,9 @@ async function viewTimetrial() {
           : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
         if (r.fuel === mainFuel)
           paintFuel(f.states, f.names, f.ms, burnFrac, 0,
-            f.burnI >= 0 ? r.caseRows[f.burnI].tid : null, r.color);
+            f.burnI >= 0 ? r.caseRows[f.burnI].tid : null, r.color, f.scores);
         else {
-          const left = paintTicks(r.fuel.g, f.states, f.ms, burnFrac, r.color);
+          const left = paintTicks(r.fuel.g, f.states, f.ms, burnFrac, r.color, f.scores);
           r.fuel.n.textContent = `${left}/${f.states.length}`;
           paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
             f.burnI >= 0 ? el("span",
