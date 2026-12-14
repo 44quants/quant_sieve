@@ -129,6 +129,7 @@ def run(
         if canon != m:
             console.print(f"[dim]{m} → results group under {canon}"
                           + (f" (running {run_tag})" if run_tag != m else "") + "[/]")
+        specs = runner.order_by_ctx(specs, run_tag, options)
         run_id = db.create_run(
             model=canon, test_ids=[t.id for t in specs], n_cases=n_cases,
             seed=seed, options=options, model_meta=meta, hardware=hardware_string(),

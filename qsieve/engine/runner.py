@@ -77,6 +77,7 @@ class Runner:
         self._threads: dict[str, threading.Thread] = {}
         self._sema = threading.Semaphore(cfg.max_concurrent_runs)
         self._thinkers: dict[str, bool] = {}
+        self._maxctx: dict[str, int] = {}
 
     def _is_thinker(self, model: str) -> bool:
         """Does the model produce chain-of-thought? Cached per tag — one
@@ -95,6 +96,34 @@ class Runner:
         return self._thinkers[model]
 
     # ---------------------------------------------------------- launch
+
+    def _model_ctx(self, model: str) -> int:
+        """Model's max context_length — ollama clamps num_ctx to it, so a
+        request past the max doesn't respawn the runner. 0 when unknown."""
+        if model not in self._maxctx:
+            try:
+                self._maxctx[model] = int(
+                    self.client.show(model).get("context_length") or 0)
+            except Exception:
+                self._maxctx[model] = 0
+        return self._maxctx[model]
+
+    def order_by_ctx(self, specs: list[TestSpec], model: str,
+                     options: dict[str, Any]) -> list[TestSpec]:
+        """Cluster specs by the ctx ollama will actually run them at — ollama
+        respawns the runner whenever a request's num_ctx differs from the
+        loaded one ("runner options changed"), so an interleaved test order
+        turns into a ~40s reload at every ctx switch. Stable sort: launch
+        order is kept within a tier, agentic tests run last as one block
+        (they hit the -qs ctx variant, not this runner)."""
+        max_ctx = self._model_ctx(model)
+
+        def eff(s: TestSpec) -> int:
+            ctx = int(self._ollama_options(
+                self._merge_options(s, options), model).get("num_ctx") or 0)
+            return min(ctx, max_ctx) if max_ctx else ctx
+
+        return sorted(specs, key=lambda s: (s.runner == "opencode", eff(s)))
 
     @staticmethod
     def filter_cases(specs: list[TestSpec], only: dict | None) -> list[TestSpec]:
@@ -137,6 +166,7 @@ class Runner:
         if run_tag != canon:
             options["launched_tag"] = run_tag
         job = RunJob(test_ids=job.test_ids, model=run_tag, options=options)
+        specs = self.order_by_ctx(specs, run_tag, options)
         run_id = self.db.create_run(
             model=canon,
             test_ids=[t.id for t in specs],
@@ -235,6 +265,8 @@ class Runner:
         self.bus.publish({"type": "run_start", "run_id": run_id, "model": job.model})
         self._ensure_exclusive(job.model)
         self._ctx_variants: set[str] = set()
+        # safety net for callers that build specs without order_by_ctx
+        specs = self.order_by_ctx(specs, job.model, job.options)
         aborted = False
 
         for spec in specs:
