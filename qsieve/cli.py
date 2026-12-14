@@ -286,7 +286,7 @@ def _status_view(cfg, db, client) -> Group:
         resident = client.ps_detail()
         if resident:
             desc = ", ".join(
-                f"{m.get('name', '?')} [dim]({m.get('size', 0) / 2**30:.1f} GB"
+                f"{m.get('name', '?')} [dim]({m.get('size', 0) / 1e9:.1f} GB"
                 + (f", {m['processor']}" if m.get("processor") else "")
                 + f", {_fmt_until(m.get('expires_at', ''))} left)[/]"
                 for m in resident)
