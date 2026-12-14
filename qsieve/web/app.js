@@ -2798,6 +2798,10 @@ async function viewSpeedtest() {
 
   let ringLen = 0, trackSig = "";
   function paintTrack(segs) {
+    // idle paints the leader's lap shape as the arena template — ghost it so
+    // an empty grid never reads as a race in progress (labels off too: a
+    // named segment on an idle track looks like something is running it)
+    trackBox.classList.toggle("ghost", mode === "idle");
     const sig = segs.map(s => s.id + ":" + s.ms).join();
     if (sig === trackSig) return;   // same lap shape — SVG already drawn
     trackSig = sig;
@@ -3334,8 +3338,9 @@ async function viewSpeedtest() {
     } else if (mode === "replay" && replayCtx) {
       const p = Math.min(1, (Date.now() - replayCtx.start) / replayCtx.dur);
       const vT = p * replayCtx.maxT;
+      const rate = replayCtx.maxT / replayCtx.dur;
       paintClock(vT / 1000,
-        `lap time — replay ×${(replayCtx.maxT / replayCtx.dur).toFixed(1)}`);
+        `lap time — replay ×${rate >= 1 ? rate.toFixed(1) : rate.toFixed(2)}`);
       paintTrack(replayCtx.segs);
       const finished = p >= 1;
       const visible = replayCtx.racers.filter(r => !r.hidden);
