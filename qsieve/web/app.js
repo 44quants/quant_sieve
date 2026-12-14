@@ -620,7 +620,8 @@ function testFilterBar({ tests, filter, onChange, rowKids = [] }) {
     placeholder: "filter tests by name — comma-separates several",
     value: filter.q, class: "lb-search",
   });
-  const clearBtn = el("button", { class: "chip", type: "button" }, "✕ clear filters");
+  const clearBtn = el("button", { class: "chip", type: "button" },
+    el("span", { class: "clear-x" }, "✕"), " clear filters");
   const chipsBox = el("div", { class: "facet-row" });
 
   // ---- autocomplete: completes the last comma-token with a test id

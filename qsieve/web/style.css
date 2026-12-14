@@ -199,6 +199,7 @@ a.chip:hover { border-color: var(--accent); }
 .sug-item .sname { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sug-item .sn { margin-left: auto; color: var(--dim); font-size: 10px; white-space: nowrap; }
 .facet-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.facet-row .clear-x { color: var(--red); font-weight: 700; }
 .facet-row .grow { flex: 1; }
 .facet-row + .facet-row { margin-top: 8px; }
 /* facet group wraps internally too — a wide group must not push past the row edge */
