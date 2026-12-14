@@ -2958,7 +2958,7 @@ async function viewSpeedtest() {
   // failures (error/timeout/aborted) stay loud red.
   const shellCls = s => s == null ? "" : s >= 70 ? " good" : s >= 40 ? " mid" : " bad";
   const fuelStates = new WeakMap();
-  function paintTicks(g, states, caseMs, burnFrac, color, scores) {
+  function paintTicks(g, states, caseMs, burnFrac, color, scores, names) {
     let st = fuelStates.get(g);
     const sig = states.join();
     if (!st || st.sig !== sig) {
@@ -2969,6 +2969,14 @@ async function viewSpeedtest() {
     st.ticks.forEach((tick, ri) => {
       const i = states.length - 1 - ri;
       const s = states[i];
+      // hover tip: which case this shell is — name · duration (~ = expected
+      // for pending/burning) · score once judged
+      if (names?.[i]) {
+        const ms = caseMs?.[i];
+        tick.dataset.tip = names[i]
+          + (ms ? ` · ${["pending", "queued", "running"].includes(s) ? "~" : ""}${fmtDur(ms / 1000)}` : "")
+          + (scores?.[i] != null ? ` · ${Math.round(scores[i])}` : "");
+      } else tick.removeAttribute("data-tip");
       tick.className = s === "running" ? "burn"
                 : s === "pending" || s === "queued" ? ""
                 : ["error", "timeout", "aborted"].includes(s) ? "spent dead"
@@ -2985,7 +2993,7 @@ async function viewSpeedtest() {
     return states.filter(s => ["pending", "queued", "running"].includes(s)).length;
   }
   function paintFuel(states, names, caseMs, burnFrac, overMs, burnTid, color, scores) {
-    const left = paintTicks(mainFuel.g, states, caseMs, burnFrac, color, scores);
+    const left = paintTicks(mainFuel.g, states, caseMs, burnFrac, color, scores, names);
     const remMs = states.reduce((a, s, i) => a + (caseMs?.[i] ?? 0) *
       (s === "running" ? Math.max(0, 1 - (burnFrac || 0))
        : ["pending", "queued"].includes(s) ? 1 : 0), 0);
@@ -3385,7 +3393,7 @@ async function viewSpeedtest() {
         r.fuel.t.textContent = done
           ? `🏁 ${fmtDur(r.total / 1000)}`
           : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
-        const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color, f.scores);
+        const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color, f.scores, f.names);
         r.fuel.n.textContent = `${left}/${f.states.length}`;
         paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
           f.burnI >= 0 ? el("span",
@@ -3444,7 +3452,7 @@ async function viewSpeedtest() {
           paintFuel(f.states, f.names, f.ms, burnFrac, 0,
             f.burnI >= 0 ? r.caseRows[f.burnI].tid : null, r.color, f.scores);
         else {
-          const left = paintTicks(r.fuel.g, f.states, f.ms, burnFrac, r.color, f.scores);
+          const left = paintTicks(r.fuel.g, f.states, f.ms, burnFrac, r.color, f.scores, f.names);
           r.fuel.n.textContent = `${left}/${f.states.length}`;
           paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
             f.burnI >= 0 ? el("span",
