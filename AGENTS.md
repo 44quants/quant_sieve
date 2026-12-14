@@ -24,7 +24,9 @@ the distilled playbook — workflows, graders, GPU etiquette.
 - **Test-authoring spec for agents**: `qsieve agent-prompt` (also
   `qsieve/agent_instructions.md`) — write a YAML test, validate with
   `qsieve validate <file>` or `POST /api/tests/validate`
-- **Data**: SQLite at `~/.local/share/quantsieve/qsieve.db` — use the API,
+- **Data**: SQLite at `~/.local/share/quantsieve/qsieve.db` by default —
+  the whole home dir relocates via `home` in config.toml / `QSIEVE_HOME`.
+  Use the API,
   not direct writes.
 - **Config**: `~/.config/quantsieve/config.toml` (ollama_url, timeouts,
   `max_concurrent_runs`)
@@ -131,5 +133,5 @@ qsieve/db.py          SQLite: runs, case_results, review overrides, model_archiv
 qsieve/server.py      FastAPI REST + SSE + static UI
 qsieve/cli.py         typer CLI (serve/run/judge/list/leaderboard/results/...)
 qsieve/web/           dependency-free vanilla JS UI
-tests are YAML in     qsieve/builtin_tests/ + ~/.local/share/quantsieve/tests/
+tests are YAML in     qsieve/builtin_tests/ + <home>/tests/ (default ~/.local/share/quantsieve/tests/)
 ```
