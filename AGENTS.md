@@ -14,7 +14,8 @@ the distilled playbook — workflows, graders, GPU etiquette.
   `qsieve_token` cookie; `?token=` query param also works (one-click login
   URL). Token at `~/.config/quantsieve/token` (mode 600);
   `qsieve token` prints it + login URL; `qsieve token --rotate`
-  invalidates it and mints a new one (restart a running daemon to apply).
+  invalidates it and mints a new one (applies to running daemons on the
+  next request — the middleware re-reads the file on mtime change).
   `/login` is the browser page;
   only `/api/health`, `/api/login` and login-flow assets are public.
 - **Machine-readable manifest**: `GET /api/agent` — endpoints, concepts,

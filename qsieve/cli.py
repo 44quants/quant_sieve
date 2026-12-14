@@ -65,7 +65,7 @@ def token(rotate: bool = typer.Option(False, "--rotate", help="generate a NEW to
     console.print(f"[bold]login[/] http://127.0.0.1:{cfg.port}/?token={tok}")
     console.print("[dim]API: Authorization: Bearer <token> — or the qsieve_token cookie[/]")
     if rotate:
-        console.print("[dim]old token invalidated — restart a running daemon to apply[/]")
+        console.print("[dim]old token invalidated — running daemons pick it up on the next request[/]")
 
 
 # ------------------------------------------------------------------ run

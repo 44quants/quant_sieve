@@ -80,8 +80,8 @@ so treat it like a password.
 
 - Lives at `~/.config/quantsieve/token` (auto-generated, chmod 600,
   never committed). `qsieve token` prints it + a fresh login URL;
-  `qsieve token --rotate` invalidates it and mints a new one (restart a
-  running daemon to apply).
+  `qsieve token --rotate` invalidates it and mints a new one (applies to
+  running daemons on the next request — no restart).
 - The browser stores it as an HttpOnly cookie after the first `?token=`
   or `/login` sign-in — you won't type it again.
 - API clients send `Authorization: Bearer <token>` — only `/api/health`,

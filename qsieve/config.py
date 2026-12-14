@@ -59,9 +59,9 @@ def ensure_token(conf_dir: Path | None = None) -> str:
 def rotate_token(conf_dir: Path | None = None) -> str:
     """Generate a NEW token, replacing the old one (mode 600).
 
-    Every session/cookie minted under the old token dies — but a running
-    daemon keeps its in-memory copy until restart, so rotate only takes
-    effect there after `qsieve serve` is restarted.
+    Every session/cookie minted under the old token dies; a running
+    daemon re-reads the file when it changes, so rotation applies on the
+    next request — no restart needed.
     """
     conf_dir = conf_dir or _conf_dir()
     conf_dir.mkdir(parents=True, exist_ok=True)

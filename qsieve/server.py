@@ -181,7 +181,20 @@ def _spec_summary(t: TestSpec) -> dict[str, Any]:
 def create_app(cfg: Config | None = None) -> FastAPI:
     cfg = cfg or get_config()
     state = AppState(cfg)
-    token = ensure_token(cfg.conf_dir)
+    token_file = cfg.conf_dir / "token"
+    _token_cache = {"val": ensure_token(cfg.conf_dir), "mtime": -1}
+
+    def current_token() -> str:
+        # Re-read only when the file changed — `qsieve token --rotate`
+        # applies to a running daemon on the next request.
+        try:
+            mtime = token_file.stat().st_mtime_ns
+        except FileNotFoundError:
+            mtime = -1
+        if mtime != _token_cache["mtime"]:
+            _token_cache.update(val=ensure_token(cfg.conf_dir), mtime=mtime)
+        return _token_cache["val"]
+
     app = FastAPI(title="QuantSieve", version="0.1.0")
 
     # ------------------------------------------------------------ auth
@@ -214,7 +227,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                .removeprefix("Bearer ").strip()
                or req.cookies.get("qsieve_token")
                or req.query_params.get("token"))
-        if not tok or not hmac.compare_digest(tok, token):
+        if not tok or not hmac.compare_digest(tok, current_token()):
             if path.startswith("/api/") or req.method != "GET":
                 return JSONResponse({"detail": "unauthorized — run "
                                             "`qsieve token` for the API token"}, 401)
@@ -227,10 +240,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.post("/api/login")
     def login(body: LoginBody):
-        if not hmac.compare_digest(body.token.strip(), token):
+        if not hmac.compare_digest(body.token.strip(), current_token()):
             return JSONResponse({"ok": False}, 401)
         r = JSONResponse({"ok": True})
-        r.set_cookie("qsieve_token", token, httponly=True, samesite="strict")
+        r.set_cookie("qsieve_token", current_token(), httponly=True, samesite="strict")
         return r
 
     @app.get("/login", include_in_schema=False)
