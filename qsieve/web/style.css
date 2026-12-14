@@ -430,6 +430,10 @@ h2 .sel-links a { font-family: var(--mono); }
 .speed-table tbody tr.leader td { border-top-color: rgba(251,191,36,.4); }
 .speed-table tbody tr.leader .model-name { color: var(--gold, #facc15); }
 .speed-table tbody tr.live { background: rgba(94,234,212,.045); }
+.speed-table tbody tr.partial { opacity: .5; }
+.speed-table tbody tr.partial:hover { opacity: .8; }
+.speed-table tbody tr.cov-sep td { padding: 10px 8px 5px; font-size: 10.5px;
+  color: var(--dim); border-bottom: 1px dashed var(--line); letter-spacing: .02em; }
 
 /* ---------- test cards grid ---------- */
 .test-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }

@@ -2670,18 +2670,26 @@ async function viewSpeedtest() {
       }
       return lap ? { lap, est, n: timed(m).size } : null;
     };
+    // qualified = ran at least half the tests in scope — a model that covered
+    // less can still race, but its lap is mostly projection so it can't take
+    // the cup (leader/rival are qualified-first)
+    const qualified = m => timed(m).size * 2 >= base.size;
     const ranked = lb.models.map(m => ({ m, l: lap(m) })).filter(x => x.l)
       .sort((a, b) => a.l.lap - b.l.lap);
+    const qualRanked = ranked.filter(x => qualified(x.m));
     // a model's projected lap over a test set — its real wall-clock where it
     // ran that test, the field median elsewhere
     const proj = (m, tids) => tids.reduce((a, t) =>
       a + (m.tests[t]?.time_ms ?? Object.values(pacer[t] || {})[0] ?? 0), 0);
     return {
-      timed, lap, ranked, proj,
-      leader: ranked[0] || null,
+      timed, lap, ranked, proj, qualified,
+      nBase: base.size,
+      leader: qualRanked[0] || null,
       // rival = fastest model OTHER than the racer — the leader chased by
-      // default; when the leader itself races, the runner-up is the pace car
-      rivalFor: model => ranked.find(x => x.m.model !== model) || null,
+      // default; when the leader itself races, the runner-up is the pace car;
+      // partials may pace but never lead
+      rivalFor: model => qualRanked.find(x => x.m.model !== model)
+        || ranked.find(x => x.m.model !== model) || null,
     };
   }
   const allKit = makeKit(null);
@@ -3236,7 +3244,7 @@ async function viewSpeedtest() {
     mainFuel.el.style.display = single ? "" : "none";
     fuelCard.style.display = "";
     mode = "replay";
-    replayCtx = { segs, racers, single, rival,
+    replayCtx = { segs, racers, single, rival, rk,
                   sharedTotal: segs.reduce((a, s) => a + s.ms, 0) || 1,
                   ghostTotal: rival ? rk.proj(rival.m, base) : 0,
                   maxT: Math.max(...racers.map(r => r.total)),
@@ -3344,8 +3352,12 @@ async function viewSpeedtest() {
       paintTrack(replayCtx.segs);
       const finished = p >= 1;
       const visible = replayCtx.racers.filter(r => !r.hidden);
-      const winner = finished && visible.length
-        ? visible.reduce((a, b) => a.total < b.total ? a : b) : null;
+      // the cup goes to the fastest QUALIFIED lap — a partial racer crosses
+      // the flag early (shorter lap) but never takes the win
+      const cand = visible.filter(r => replayCtx.rk.qualified(r.m));
+      const pool = cand.length ? cand : visible;
+      const winner = finished && pool.length
+        ? pool.reduce((a, b) => a.total < b.total ? a : b) : null;
       replayCtx.racers.forEach(r => {
         if (r.hidden) return;
         const own = Math.min(vT, r.total);
@@ -3379,13 +3391,16 @@ async function viewSpeedtest() {
           replayCtx.single ? "final lap" : `winning lap — ${winner.name}`);
         statusLine.innerHTML = "";
         if (replayCtx.single) {
-          const beat = replayCtx.ghostTotal && winner.total < replayCtx.ghostTotal;
+          const wQual = replayCtx.rk.qualified(winner.m);
+          const beat = wQual && replayCtx.ghostTotal
+            && winner.total < replayCtx.ghostTotal;
           appx(statusLine, el("span", null, beat ? "🏆" : "🏁"),
             ` ${winner.name} — lap ${fmtDur(winner.total / 1000)}`,
-            replayCtx.rival ? ` (${beat ? "beat" : "vs"} ${replayCtx.rival.m.model} ${fmtDur(replayCtx.ghostTotal / 1000)})` : "");
+            wQual && replayCtx.rival
+              ? ` (${beat ? "beat" : "vs"} ${replayCtx.rival.m.model} ${fmtDur(replayCtx.ghostTotal / 1000)})` : "");
           paintCart(null);
         } else {
-          const second = visible.map(r => r.total).sort((a, b) => a - b)[1];
+          const second = pool.map(r => r.total).sort((a, b) => a - b)[1];
           appx(statusLine, el("span", null, "🏆"),
             ` ${winner.name} wins — lap ${fmtDur(winner.total / 1000)}`,
             second ? ` (+${fmtDur((second - winner.total) / 1000)} to 2nd)` : "");
@@ -3454,19 +3469,24 @@ async function viewSpeedtest() {
   }))));
   function renderRows() {
     tbody.innerHTML = "";
-    lb.models.slice().sort((a, b) => {
+    const rows = lb.models.slice().sort((a, b) => {
       const av = taVal(a, stSort.key), bv = taVal(b, stSort.key);
       if (av == null && bv == null) return a.model.localeCompare(b.model);
       if (av == null) return 1;
       if (bv == null) return -1;
       const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
       return stSort.dir * d || a.model.localeCompare(b.model);
-    }).forEach(m => {
+    });
+    // partials sink below a divider — still tickable, never the leader; a
+    // live model counts as covered (it's running the tests right now)
+    const isQual = m => kit.qualified(m) || m.model === liveCtx?.run.model;
+    const partials = rows.filter(m => !isQual(m));
+    const addRow = (m, partial) => {
       const lap = kit.lap(m), slow = extremum(m, 1), fast = extremum(m, -1);
       const isLive = liveCtx?.run.model === m.model;
       const isLeader = kit.leader?.m.model === m.model;
       const tr = el("tr", { class: (isLeader ? "leader " : "") + (isLive ? "live" : "")
-          + (racedSet.has(m.model) ? " sel" : "") },
+          + (racedSet.has(m.model) ? " sel" : "") + (partial ? " partial" : "") },
         el("td", { class: "tk-selc" },
           el("input", { type: "checkbox", class: "tk-sel",
             ...(isLive ? { checked: "", disabled: "",
@@ -3488,8 +3508,8 @@ async function viewSpeedtest() {
               ? `projected lap — ${plural(lap.est, "test")} estimated from the field median so laps stay comparable across coverage gaps`
               : "lap — all real times" },
           (lap.est ? "~" : "") + fmtDur(lap.lap / 1000)) : "–"),
-        el("td", { class: "num dim" }, lap && kit.leader && !isLeader
-          ? `+${fmtDur((lap.lap - kit.leader.l.lap) / 1000)}` : isLeader ? "leader" : "–"),
+        el("td", { class: "num dim" }, isLeader ? "leader"
+          : lap && kit.leader && !partial ? `+${fmtDur((lap.lap - kit.leader.l.lap) / 1000)}` : "–"),
         el("td", { class: "num dim" }, m.perf?.avg_tps ?? "–"),
         el("td", { class: "num dim" }, m.perf?.avg_ttft_s ?? "–"),
         el("td", { class: "num dim" }, slow ? `${tName(slow[0])} ${fmtDur(slow[1].time_ms / 1000)}` : "–"),
@@ -3509,7 +3529,14 @@ async function viewSpeedtest() {
         paintBtn();
       };
       tbody.append(tr);
-    });
+    };
+    rows.filter(isQual).forEach(m => addRow(m, false));
+    if (partials.length) {
+      tbody.append(el("tr", { class: "cov-sep" }, el("td",
+        { colspan: cols.length + 1 },
+        `incomplete coverage — ran under half of the ${kit.nBase} timed tests · can race, won't take the cup`)));
+      partials.forEach(m => addRow(m, true));
+    }
   }
   tbl.append(tbody);
   app.append(lbHeadRow);
