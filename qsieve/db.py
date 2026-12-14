@@ -367,7 +367,7 @@ class DB:
 
     def pacer(self) -> dict[str, dict[str, float]]:
         """Expected wall time per case — median duration_ms across all
-        completed runs (all models). TimeAttack sizes track segments with
+        completed runs (all models). Speedtest sizes track segments with
         these until a live run supplies real numbers."""
         rows = self._q(
             """SELECT c.test_id, c.case_id, c.duration_ms

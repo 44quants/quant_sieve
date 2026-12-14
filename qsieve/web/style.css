@@ -311,7 +311,7 @@ h2 .sel-links a { font-family: var(--mono); }
 @keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 .more-sent td { text-align: center; color: var(--dim); font-size: 11px; padding: 10px; }
 
-/* ---------- TimeAttack ---------- */
+/* ---------- Speedtest ---------- */
 .tk-card { padding: 12px 20px 14px; overflow: visible; }
 .tk-head { margin-bottom: 0; }
 .tk-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }

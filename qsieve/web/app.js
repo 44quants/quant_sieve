@@ -833,7 +833,7 @@ async function viewDashboard() {
     return { catAvg, overall, anyHuman };
   };
 
-  // Timetrial column — projected lap over the visible tests: the model's real
+  // Speedtest column — projected lap over the visible tests: the model's real
   // wall-clock where it ran a test, the field median where it didn't (~ marks
   // rows containing estimates — keeps laps comparable across coverage gaps)
   let curCols = [];
@@ -848,8 +848,8 @@ async function viewDashboard() {
     return s ? { ms: s, est } : null;
   };
   const lapTip = l => l.est
-    ? `projected lap — ${plural(l.est, "test")} estimated from the field median so laps stay comparable across models with different coverage · click for the Timetrial tab`
-    : "Timetrial — total case wall-clock over visible tests · click for the speed tab";
+    ? `projected lap — ${plural(l.est, "test")} estimated from the field median so laps stay comparable across models with different coverage · click for the Speedtest tab`
+    : "Speedtest — total case wall-clock over visible tests · click for the speed tab";
 
   // sortable columns: key → value extractor for a model row
   const paramSize = m => {
@@ -913,7 +913,7 @@ async function viewDashboard() {
         return { key: ct.id, cls: "num", title: ct.id + (lab ? " · " + lab : ""),
                  label: ct.id.replace(/^(en|pl|agentic)-/, "") };
       }),
-      { key: "time", label: "⏱", cls: "num", title: "Timetrial — total case wall-clock over visible tests · click a cell for the speed tab" },
+      { key: "time", label: "⏱", cls: "num", title: "Speedtest — total case wall-clock over visible tests · click a cell for the speed tab" },
     ];
 
     const tbl = el("table");
@@ -987,7 +987,7 @@ async function viewDashboard() {
             const td = el("td", { class: "num dim mono lb-cell",
               "data-tip": l ? lapTip(l) : "no timing data" },
               l ? (l.est ? "~" : "") + fmtDur(l.ms / 1000) : "–");
-            td.onclick = e => { e.stopPropagation(); location.hash = "#/timetrial"; };
+            td.onclick = e => { e.stopPropagation(); location.hash = "#/speedtest"; };
             return td;
           })());
         tr.dataset.tip = "click to spotlight this model in the vertical view";
@@ -1099,7 +1099,7 @@ async function viewDashboard() {
             })));
         });
       });
-      // Timetrial row — projected lap over visible tests (~ = median estimates)
+      // Speedtest row — projected lap over visible tests (~ = median estimates)
       tbody.append(el("tr", { class: "vcat-head" },
         el("th", null, "⏱ time"),
         models.map(m => {
@@ -2636,15 +2636,15 @@ async function viewReview() {
   show(0);
 }
 
-// ---------------------------------------------------------- Timetrial
+// ---------------------------------------------------------- Speedtest
 // wall-clock racing: track segments are tests sized ∝ time; the bot's position
 // is real lap progress (done ms + current-case elapsed over expected total),
 // so it parks inside the test it's actually solving. Fuel = unspent cases,
 // burning away from the right end like a draining tank.
-let taSort = { key: "lap", dir: 1 };
+let stSort = { key: "lap", dir: 1 };
 
-async function viewTimetrial() {
-  setActiveNav("timetrial");
+async function viewSpeedtest() {
+  setActiveNav("speedtest");
   app.innerHTML = "";
   const [lb, testsD, pacerD, runsD] = await Promise.all([
     api.get("/api/leaderboard"), api.get("/api/tests"),
@@ -3437,9 +3437,9 @@ async function viewTimetrial() {
   const tbody = el("tbody");
   function paintArrows() {
     for (const [k, { th, a }] of Object.entries(arrows)) {
-      const on = taSort.key === k;
+      const on = stSort.key === k;
       th.classList.toggle("sorted", on);
-      a.textContent = on ? (taSort.dir < 0 ? " ▾" : " ▴") : "";
+      a.textContent = on ? (stSort.dir < 0 ? " ▾" : " ▴") : "";
     }
   }
   tbl.append(el("thead", null, el("tr", null,
@@ -3450,8 +3450,8 @@ async function viewTimetrial() {
       "data-tip": (c.tip ? c.tip + " · " : "") + "click to sort" }, c.label, a);
     arrows[c.key] = { th, a };
     th.onclick = () => {
-      if (taSort.key === c.key) taSort.dir *= -1;
-      else taSort = { key: c.key, dir: (c.key === "tps" || c.key === "n") ? -1 : 1 };
+      if (stSort.key === c.key) stSort.dir *= -1;
+      else stSort = { key: c.key, dir: (c.key === "tps" || c.key === "n") ? -1 : 1 };
       paintArrows(); renderRows();
     };
     return th;
@@ -3459,12 +3459,12 @@ async function viewTimetrial() {
   function renderRows() {
     tbody.innerHTML = "";
     lb.models.slice().sort((a, b) => {
-      const av = taVal(a, taSort.key), bv = taVal(b, taSort.key);
+      const av = taVal(a, stSort.key), bv = taVal(b, stSort.key);
       if (av == null && bv == null) return a.model.localeCompare(b.model);
       if (av == null) return 1;
       if (bv == null) return -1;
       const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
-      return taSort.dir * d || a.model.localeCompare(b.model);
+      return stSort.dir * d || a.model.localeCompare(b.model);
     }).forEach(m => {
       const lap = kit.lap(m), slow = extremum(m, 1), fast = extremum(m, -1);
       const isLive = liveCtx?.run.model === m.model;
@@ -3541,8 +3541,9 @@ const routes = [
   [/^#\/launch/, viewLaunch],
   [/^#\/runs\/?$/, viewRuns],
   [/^#\/run\/([a-f0-9]+)(?:\?(.*))?$/, m => viewRunDetail(m[1], m[2])],
-  [/^#\/timetrial\/?$/, viewTimetrial],
-  [/^#\/timeattack\/?$/, () => { location.hash = "#/timetrial"; }],
+  [/^#\/speedtest\/?$/, viewSpeedtest],
+  [/^#\/timetrial\/?$/, () => { location.hash = "#/speedtest"; }],
+  [/^#\/timeattack\/?$/, () => { location.hash = "#/speedtest"; }],
   [/^#\/review\/?$/, viewReview],
   [/^#\/compare/, () => {   // legacy link -> merged Compare page (vertical)
     const p = new URLSearchParams(location.hash.split("?")[1] || "");
@@ -3577,7 +3578,7 @@ async function route() {
 
 // reflect the click instantly — the view may still be fetching
 const NAV_OF = [["#/launch", "launch"], ["#/review", "review"],
-                ["#/test", "tests"], ["#/run", "runs"], ["#/timetrial", "timetrial"]];
+                ["#/test", "tests"], ["#/run", "runs"], ["#/speedtest", "speedtest"]];
 window.addEventListener("hashchange", () => {
   setActiveNav((NAV_OF.find(([p]) => location.hash.startsWith(p)) || [0, "dash"])[1]);
   route();

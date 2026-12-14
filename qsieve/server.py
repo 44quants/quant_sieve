@@ -297,7 +297,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "GET /api/models — pick ollama models (shared_with shows weight-blob sharing; 'missing' lists names with results that are gone from ollama)",
                     "POST /api/launch {tests:[ids], models:[names], options:{seed,temperature,num_ctx,cases:{test:[case_ids]}}} → {run_ids}",
                     "GET /api/runs/{id} — poll until active=false (or subscribe GET /api/events SSE)",
-                    "GET /api/leaderboard — aggregated scores (cells carry time_ms — Timetrial lap segments)",
+                    "GET /api/leaderboard — aggregated scores (cells carry time_ms — Speedtest lap segments)",
                     "GET /api/pacer — median case durations, the expected-time model for live progress",
                 ],
                 "model_renamed": [
