@@ -113,6 +113,11 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
   CPU-offload; ~34GB total keeps it fully on 2×24GB GPUs). Run rows record
   the real model name — variants are internal aliases, share all blobs, are
   hidden from `/api/models`, and are unloaded+deleted when the run ends.
+- `qsieve/web/apple-touch-icon.png` is GENERATED from `logo.svg` (Omarchy
+  webapp icon auto-detect) — after changing the logo, regenerate:
+  `rsvg-convert -w 512 -h 512 qsieve/web/logo.svg | magick png:- -trim
+  +repage -resize 240x240 -gravity center -background none -extent
+  256x256 qsieve/web/apple-touch-icon.png`
 
 ## Repo layout
 
