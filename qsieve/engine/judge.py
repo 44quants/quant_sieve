@@ -76,7 +76,8 @@ def parse_verdict(text: str) -> JudgeVerdict:
 
 def judge_case(client: OllamaClient, model: str, case: dict[str, Any],
                rubric: str = "", reference: str = "", test_name: str = "",
-               timeout_s: int = 300) -> JudgeVerdict:
+               timeout_s: int = 300,
+               abort=None) -> JudgeVerdict:
     """Ask `model` to score one case. Returns a verdict; score None on failure."""
     prompt = build_judge_prompt(case, rubric, reference, test_name)
     chat = client.chat(
@@ -85,6 +86,7 @@ def judge_case(client: OllamaClient, model: str, case: dict[str, Any],
         options={"temperature": 0.0, "num_predict": 300},
         keep_alive="10m",
         timeout_s=timeout_s,
+        abort=abort,
     )
     if chat.error:
         return JudgeVerdict(score=None, rationale="", raw="", error=chat.error)

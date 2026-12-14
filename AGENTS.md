@@ -80,7 +80,8 @@ uv run qsieve judge -m <model> --result 12 --result 13      # specific cases
 
 # API — background job, sequential
 curl -H "$H" -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
-curl -H "$H" :8399/api/review/judge            # poll {running,done,total,judged,errors}
+curl -H "$H" :8399/api/review/judge            # poll {running,done,total,judged,errors,aborted}
+curl -H "$H" -X POST :8399/api/review/judge/abort   # cancel a running judge job
 curl -H "$H" :8399/api/review                  # the queue (rubric+reference attached)
 curl -H "$H" -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"}'
 ```

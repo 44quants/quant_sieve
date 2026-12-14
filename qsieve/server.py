@@ -90,6 +90,7 @@ class AppState:
         self.ollama = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
         self.pulls: dict[str, dict] = {}
         self.judge: dict[str, Any] = {"running": False}
+        self.judge_abort: threading.Event | None = None
         self.sweep_dead_runs()
 
     def sweep_dead_runs(self) -> None:
@@ -307,7 +308,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "judge_pending": [
                     "GET /api/review — list needs_review cases from the latest run per model+test only (a re-run supersedes older pending; rubric+reference attached)",
                     "POST /api/review/judge {model:'qwen4-256k:35b-a3b-q4_K_M'} — empty body fields = whole queue; or scope: {result_ids:[..]} / {run_id:'..'} / {for_model:'<benchmarked model>'}",
-                    "GET /api/review/judge — poll job {running,done,total,judged,errors}",
+                    "GET /api/review/judge — poll job {running,done,total,judged,errors,aborted}; POST /api/review/judge/abort cancels (queued, between cases, or mid-generation)",
                     "verdicts land in score_human with note '[judge <model>] …' — humans can still override via POST /api/review",
                 ],
                 "manual_score": ["POST /api/review {result_id, score:0-100, note}"],
@@ -912,17 +913,27 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ---- LLM-as-judge: a strong model resolves needs_review cases
 
-    def _judge_worker(job: dict, cases: list[dict]) -> None:
+    def _judge_worker(job: dict, cases: list[dict], abort_ev: threading.Event) -> None:
         from .engine.judge import judge_case
         lock = RunLock(state.cfg.home / "run.lock")
         # judging is GPU work — queue behind / hold the same lock as runs
-        lock.acquire_blocking({"via": "judge", "model": job["model"]})
+        got = lock.acquire_blocking({"via": "judge", "model": job["model"]},
+                                    abort=abort_ev)
         try:
+            if not got:
+                job["aborted"] = True
+                return
             for it in cases:
+                if abort_ev.is_set():
+                    job["aborted"] = True
+                    break
                 rubric, reference, tname = _grading_ctx(it)
                 v = judge_case(state.ollama, job["model"], it,
                                rubric=rubric, reference=reference,
-                               test_name=tname)
+                               test_name=tname, abort=abort_ev.is_set)
+                if abort_ev.is_set():
+                    job["aborted"] = True
+                    break
                 job["done"] += 1
                 if v.error or v.score is None:
                     job["errors"].append(
@@ -936,8 +947,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         finally:
             lock.release()
             job["running"] = False
+            state.judge_abort = None
             state.bus.publish({"type": "judge_done",
-                               "judged": job["judged"], "total": job["total"]})
+                               "judged": job["judged"], "total": job["total"],
+                               "aborted": bool(job.get("aborted"))})
 
     @app.post("/api/review/judge")
     def start_judge(body: JudgeBody):
@@ -963,12 +976,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             cases = [c for c in cases if _case_model(c) == body.for_model]
         if not cases:
             return {"ok": True, "job": {"running": False, "total": 0}}
+        state.judge_abort = threading.Event()
         state.judge = {"running": True, "model": body.model,
                        "for_model": body.for_model,
                        "total": len(cases), "done": 0, "judged": 0,
                        "errors": []}
         th = threading.Thread(target=_judge_worker,
-                              args=(state.judge, cases), daemon=True)
+                              args=(state.judge, cases, state.judge_abort),
+                              daemon=True)
         th.start()
         return {"ok": True, "job": {k: v for k, v in state.judge.items()
                                     if k != "errors"}}
@@ -976,6 +991,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.get("/api/review/judge")
     def judge_status():
         return {"job": state.judge}
+
+    @app.post("/api/review/judge/abort")
+    def abort_judge():
+        """Stop a running judge job — while it waits on the GPU lock, between
+        cases, or mid-generation. Scores already written stay written."""
+        ev = state.judge_abort
+        if ev is None or not state.judge.get("running"):
+            raise HTTPException(409, "no judge job is running")
+        ev.set()
+        return {"ok": True}
 
     # ------------------------------------------------------------ leaderboard
 

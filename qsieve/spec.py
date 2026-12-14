@@ -10,7 +10,8 @@ Two on-disk forms are supported:
 Grader kinds (all deterministic except 'manual', which creates a human
 review task in the UI):
 
-  exact, contains, regex, json, numeric, verify_script, manual, multi
+  exact, last_line, contains, regex, json, numeric, verify_script,
+  manual, multi
 
 Cases may declare `params` — seeded template variables rendered into the
 prompt at run time (anti-contamination: fresh numbers every run). Rendered
@@ -133,6 +134,53 @@ def _parse_params(raw: Any, errors: list[str], where: str) -> list[ParamSpec]:
     return out
 
 
+# Option keys each grader kind actually reads — anything else is a typo
+# that would silently no-op. `weight` is valid in every kind (multi reads it).
+_GRADER_KNOWN_OPTS: dict[str, set[str]] = {
+    "exact": {"expected", "ignore_case", "strip", "normalize_ws", "weight"},
+    "last_line": {"expected", "pattern", "ignore_case", "normalize_ws", "weight"},
+    "contains": {"terms", "ignore_case", "require_all", "forbidden",
+                 "forbidden_zero", "weight"},
+    "regex": {"pattern", "ignore_case", "dotall", "multiline", "full", "weight"},
+    "json": {"required", "fields", "type", "weight"},
+    "numeric": {"expected", "expr", "abs_tolerance", "rel_tolerance",
+                "strip_parens", "weight"},
+    "verify_script": {"script", "command", "timeout_s", "weight"},
+    "manual": {"rubric", "reference", "weight"},
+    "multi": {"weight"},
+}
+
+
+def _check_grader_opts(kind: str, opts: dict[str, Any],
+                       errors: list[str], where: str) -> None:
+    """Catch grader specs that would silently free-pass or never grade."""
+    for key in opts:
+        if key not in _GRADER_KNOWN_OPTS.get(kind, set()):
+            _err(errors, where, f"unknown {kind} grader option '{key}'")
+    if kind == "exact" and "expected" not in opts:
+        _err(errors, where, "exact grader requires 'expected'")
+    elif kind == "last_line" and "expected" not in opts and "pattern" not in opts:
+        _err(errors, where, "last_line grader requires 'expected' or 'pattern'")
+    elif kind == "contains":
+        if "terms" in opts and not isinstance(opts["terms"], list):
+            _err(errors, where, "contains 'terms' must be a list — a bare string matches letters")
+        if "forbidden" in opts and not isinstance(opts["forbidden"], list):
+            _err(errors, where, "contains 'forbidden' must be a list")
+        if not opts.get("terms") and not opts.get("forbidden"):
+            _err(errors, where, "contains grader needs 'terms' or 'forbidden' — empty scores 1.0")
+    elif kind == "regex" and "pattern" not in opts:
+        _err(errors, where, "regex grader requires 'pattern' — default '.*' matches everything")
+    elif kind == "json":
+        if "required" in opts and not isinstance(opts["required"], list):
+            _err(errors, where, "json 'required' must be a list of keys")
+        if "fields" in opts and not isinstance(opts["fields"], dict):
+            _err(errors, where, "json 'fields' must be a mapping")
+    elif kind == "numeric" and "expected" not in opts and "expr" not in opts:
+        _err(errors, where, "numeric grader requires 'expected' or 'expr'")
+    elif kind == "verify_script" and not opts.get("script") and not opts.get("command"):
+        _err(errors, where, "verify_script grader requires 'script' or 'command'")
+
+
 def _parse_grader(raw: Any, errors: list[str], where: str) -> GraderSpec | None:
     if not isinstance(raw, dict) or "kind" not in raw:
         _err(errors, where, "grader must be a mapping with 'kind'")
@@ -142,6 +190,7 @@ def _parse_grader(raw: Any, errors: list[str], where: str) -> GraderSpec | None:
         _err(errors, where, f"unknown grader kind '{kind}' (known: {sorted(GRADER_KINDS)})")
         return None
     opts = {k: v for k, v in raw.items() if k not in ("kind", "graders")}
+    _check_grader_opts(kind, opts, errors, where)
     subs: list[GraderSpec] = []
     if kind == "multi":
         raw_subs = raw.get("graders")
@@ -321,7 +370,7 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
         path=path.resolve(),
         base_dir=path.parent.resolve(),
     )
-    return (spec if not errors else spec), errors
+    return spec, errors
 
 
 def discover_test_files(dirs: list[Path]) -> list[Path]:

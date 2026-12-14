@@ -51,7 +51,8 @@ Cases a grader can't decide sit in review (`status: needs_review`):
 ```bash
 qsieve judge -m qwen4-256k:35b-a3b-q4_K_M     # whole queue with a strong model
 qsieve judge -m <model> -r <run_id>           # one run's pending
-# API: POST /api/review/judge · GET /api/review · POST /api/review {result_id,score,note}
+# API: POST /api/review/judge · GET /api/review/judge · POST /api/review/judge/abort
+#     · GET /api/review · POST /api/review {result_id,score,note}
 ```
 
 A human can still override afterwards — judge notes get a `[judge <m>]`

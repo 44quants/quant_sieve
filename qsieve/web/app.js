@@ -2473,6 +2473,8 @@ async function viewReview() {
   Object.keys(byModel).sort().forEach(m =>
     scopeSel.append(el("option", { value: m }, `${m} (${byModel[m]})`)));
   const judgeProg = el("span", { class: "dim", style: "font-size:11px" });
+  const judgeAbort = el("button", { type: "button", class: "danger", style: "display:none",
+    "data-tip": "stop the running judge job — scores already written stay written" }, "abort");
   const judgeBtn = el("button", { type: "button", class: "primary",
     "data-tip": "the selected model scores the pending cases in scope — verdicts land as [judge] notes; you can still override" },
     "judge all pending");
@@ -2484,6 +2486,37 @@ async function viewReview() {
   api.get("/api/models").then(d => {
     (d.models || []).forEach(m => judgeSel.append(el("option", { value: m.name }, m.name)));
   }).catch(() => {});
+  let judgePoll = null;
+  const watchJudge = () => {
+    judgeAbort.style.display = "";
+    if (judgePoll) return;
+    judgePoll = setInterval(async () => {
+      try {
+        const { job } = await api.get("/api/review/judge");
+        if (job.running) {
+          judgeProg.textContent = `judging ${job.done}/${job.total} with ${job.model}…`;
+          return;
+        }
+        clearInterval(judgePoll); judgePoll = null;
+        judgeAbort.style.display = "none";
+        judgeProg.textContent = "";
+        if (job.judged != null && (job.done || job.judged)) {
+          toast(`judge scored ${job.judged}/${job.total} ${plural(job.total, "case")}` +
+                (job.aborted ? " (aborted)" : "") +
+                (job.errors?.length ? ` — ${job.errors.length} failed` : ""));
+          viewReview();
+        }
+      } catch { clearInterval(judgePoll); judgePoll = null; }
+    }, 1500);
+  };
+  judgeAbort.onclick = async () => {
+    try { await api.post("/api/review/judge/abort", {}); judgeProg.textContent = "aborting…"; }
+    catch (err) { toast(err.message, "err"); }
+  };
+  // a job launched elsewhere (earlier visit, agent, CLI) may still be running
+  api.get("/api/review/judge").then(({ job }) => {
+    if (job?.running) { judgeProg.textContent = `judging ${job.done}/${job.total} with ${job.model}…`; watchJudge(); }
+  }).catch(() => {});
   judgeBtn.onclick = async () => {
     if (!judgeSel.value) return toast("no model selected", "err");
     judgeBtn.disabled = true;
@@ -2492,21 +2525,7 @@ async function viewReview() {
       if (scopeSel.value) body.for_model = scopeSel.value;
       await api.post("/api/review/judge", body);
       judgeProg.textContent = "queued — judging waits for the GPU lock";
-      const poll = setInterval(async () => {
-        try {
-          const { job } = await api.get("/api/review/judge");
-          if (job.running) {
-            judgeProg.textContent = `judging ${job.done}/${job.total} with ${job.model}…`;
-            return;
-          }
-          clearInterval(poll);
-          if (job.judged != null) {
-            toast(`judge scored ${job.judged}/${job.total} ${plural(job.total, "case")}` +
-                  (job.errors?.length ? ` — ${job.errors.length} failed` : ""));
-          }
-          viewReview();
-        } catch { clearInterval(poll); }
-      }, 1500);
+      watchJudge();
     } catch (err) { toast(err.message, "err"); judgeBtn.disabled = false; }
   };
   const agentBtn = el("button", { type: "button",
@@ -2539,7 +2558,7 @@ async function viewReview() {
       el("span", { class: "dim", style: "font-size:12px" }, "judge with"),
       judgeSel,
       el("span", { class: "dim", style: "font-size:12px" }, "· pending for"),
-      scopeSel, judgeBtn, agentBtn, judgeProg)));
+      scopeSel, judgeBtn, agentBtn, judgeAbort, judgeProg)));
 
   const queue = [...items];
   let idx = 0;
@@ -2612,7 +2631,7 @@ async function viewReview() {
       else if (e.key === "Enter") { submit(); }
     };
     document.addEventListener("keydown", keyHandler);
-    routeCleanup = () => document.removeEventListener("keydown", keyHandler);
+    routeCleanup = () => { document.removeEventListener("keydown", keyHandler); if (judgePoll) clearInterval(judgePoll); };
   }
   show(0);
 }
