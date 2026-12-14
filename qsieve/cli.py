@@ -16,7 +16,7 @@ from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
-from .config import ensure_token, get_config
+from .config import ensure_token, get_config, rotate_token
 from .db import DB
 from .engine.aliases import canonical_model, resolve_model, registry_name
 from .engine.ollama import OllamaClient, hardware_string
@@ -57,13 +57,15 @@ def serve(
 
 
 @app.command()
-def token():
+def token(rotate: bool = typer.Option(False, "--rotate", help="generate a NEW token, invalidating the old one")):
     """Print the daemon auth token + one-click login URL."""
     cfg = get_config()
-    tok = ensure_token(cfg.conf_dir)
+    tok = rotate_token(cfg.conf_dir) if rotate else ensure_token(cfg.conf_dir)
     console.print(f"[bold]token[/] {tok}")
     console.print(f"[bold]login[/] http://127.0.0.1:{cfg.port}/?token={tok}")
     console.print("[dim]API: Authorization: Bearer <token> — or the qsieve_token cookie[/]")
+    if rotate:
+        console.print("[dim]old token invalidated — restart a running daemon to apply[/]")
 
 
 # ------------------------------------------------------------------ run
