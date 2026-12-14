@@ -90,16 +90,26 @@ function yamlEl(src) {
   return p;
 }
 
-// '*' = score was overridden by human review or the LLM judge.
+// '✎' = score was set by human review or the LLM judge; a count follows
+// when it marks more than one case.
 // `note` carries provenance ('[judge <model>] …' or a human's note).
-const ovMark = tip => el("sup", { class: "ov-mark",
-  "data-tip": tip ? `override — ${tip}` : "score overridden by human review / judge" }, "*");
+const ovMark = (tip, n) => el("sup", { class: "ov-mark",
+  "data-tip": tip ? `override — ${tip}` : "score overridden by human review / judge" },
+  "✎" + (n > 1 ? n : ""));
+// per-case verdict tip — surfaces the masked auto score next to the human's
+const humanTip = r => {
+  const bits = [`human ${fmtScore(r.score_human)}`];
+  if (r.score_auto != null && Math.round(r.score_auto) !== Math.round(r.score_human))
+    bits.push(`auto ${fmtScore(r.score_auto)}`);
+  if (r.human_note) bits.push(r.human_note);
+  return bits.join(" · ");
+};
 
 function scoreCell(score, pending, nHuman, nFailed) {
   return el("span", { class: "scorebar" },
     el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
     el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
-    nHuman ? ovMark(`${plural(nHuman, "case")} overridden by human review / judge`) : null,
+    nHuman ? ovMark(`${plural(nHuman, "case")} scored by human review / judge`, nHuman) : null,
     pending ? el("span", { class: "chip", "data-tip": `${plural(pending, "case")} awaiting human review` }, `${pending}⧖`) : null,
     nFailed ? el("span", { class: "chip", "data-tip": `${plural(nFailed, "case")} errored/timed out — excluded from score` }, `${nFailed}⚠`) : null);
 }
@@ -255,13 +265,6 @@ async function notesModal(model) {
     list);
 }
 
-function notesChip(m) {
-  return el("a", { class: "notes-chip",
-    "data-tip": "model notes — remarks + review feed",
-    onclick: e => { e.stopPropagation(); notesModal(m.model); } },
-    "🗒", m.n_notes ? ` ${m.n_notes}` : "");
-}
-
 // leaderboard cell → test details + rerun
 let _modelsCache = null;
 async function ollamaModels() {
@@ -312,6 +315,8 @@ async function cellModal(m, t, cell, lbModels) {
     el("div", { class: "btn-row", style: "margin-top:14px;align-items:center" },
       el("span", { class: "dim", style: "font-size:12px" }, "rerun on"),
       modelSel,
+      el("a", { class: "notes-chip", "data-tip": "model notes — remarks + review feed",
+        onclick: () => notesModal(curModel) }, "🗒"),
       rerunBtn = el("button", { class: "primary", type: "button", onclick: () => rerun() }, "▶ rerun"),
       customLink),
     body);
@@ -392,7 +397,7 @@ async function cellModal(m, t, cell, lbModels) {
     scoreBox.append(c
       ? el("div", { class: "modal-score" },
           el("span", { class: "score-num " + scoreClass(c.score), style: "font-size:26px" }, fmtScore(c.score)),
-          c?.n_human ? ovMark("some case scores overridden by human review / judge") : null,
+          c?.n_human ? ovMark(`${plural(c.n_human, "case")} scored by human review / judge`, c.n_human) : null,
           el("span", { class: "dim" },
              ` · ${plural(c.n, "case")}` + (c.pending ? ` · ${c.pending}⧖ awaiting review` : "")))
       : el("div", { class: "blank" },
@@ -475,7 +480,7 @@ async function cellModal(m, t, cell, lbModels) {
         r?.duration_ms ? el("span", { class: "dim", style: "font-size:10.5px" }, fmtDur(r.duration_ms / 1000)) : null,
         el("span", { class: "tail" },
           score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
-          r?.score_human != null ? ovMark(r.human_note) : null,
+          r?.score_human != null ? ovMark(humanTip(r)) : null,
           sc?.timeout_s ? el("span", { class: "case-to", "data-tip": `case timeout = ${sc.timeout_s}s` }, `⏱ ${fmtDur(sc.timeout_s)}`) : null,
           r?.tps ? el("span", { class: "dim mono tps" }, `${r.tps} t/s`) : null,
           caseInd[cid] = el("span", { class: "dim rerun-one" }, "↻"),
@@ -885,10 +890,10 @@ async function viewDashboard() {
   const visibleIds = new Set();
   const agg = m => {
     const byCat = {};
-    let anyHuman = false;
+    let anyHuman = false, nHuman = 0;
     for (const [tid, cell] of Object.entries(m.tests)) {
       if (!visibleIds.has(tid)) continue;
-      if (cell.n_human) anyHuman = true;
+      if (cell.n_human) { anyHuman = true; nHuman += cell.n_human; }
       (byCat[cell.category] = byCat[cell.category] || []).push(cell.score);
     }
     const catAvg = {};
@@ -898,7 +903,7 @@ async function viewDashboard() {
     }
     const allCat = Object.values(catAvg).filter(v => v != null);
     const overall = allCat.length ? allCat.reduce((a, b) => a + b, 0) / allCat.length : null;
-    return { catAvg, overall, anyHuman };
+    return { catAvg, overall, anyHuman, nHuman };
   };
 
   // Speedtest column — projected lap over the visible tests: the model's real
@@ -1031,17 +1036,17 @@ async function viewDashboard() {
         const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
         return lbSort.dir * d || a.model.localeCompare(b.model);
       }).forEach(m => {
-        const { overall, anyHuman } = agg(m);
+        const { overall, nHuman } = agg(m);
         const tr = el("tr", null,
           el("td", { class: "pick" }, el("span", { class: "model-name" }, m.model),
-            gone(m.model) ? goneMark() : null, notesChip(m)),
+            gone(m.model) ? goneMark() : null),
           el("td", { class: "hide-sm pick" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm pick" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_tps ?? "–"),
           el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_ttft_s ?? "–"),
           el("td", { class: "num overall pick", "data-tip": "mean of category means over visible tests" },
             el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall)),
-            anyHuman ? ovMark("some case scores overridden by human review / judge") : null),
+            nHuman ? ovMark(`${plural(nHuman, "case")} scored by human review / judge`, nHuman) : null),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
             const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
@@ -1132,10 +1137,10 @@ async function viewDashboard() {
       tbody.append(el("tr", { class: "vcat-head" },
         el("th", null, "overall"),
         models.map(m => {
-          const v = agg(m).overall;
+          const a = agg(m);
           return el("td", { class: "num" },
-            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)),
-            agg(m).anyHuman ? ovMark("some case scores overridden by human review / judge") : null);
+            el("span", { class: "score-num " + scoreClass(a.overall) }, fmtScore(a.overall)),
+            a.nHuman ? ovMark(`${plural(a.nHuman, "case")} scored by human review / judge`, a.nHuman) : null);
         })));
       const groups = [];
       colTests.forEach(ct => {
@@ -2396,7 +2401,7 @@ async function viewRunDetail(id, query) {
       el("span", { class: "status " + c.status }, c.status),
       el("span", { class: "tail" },
         score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
-        c.score_human != null ? ovMark(c.human_note) : null,
+        c.score_human != null ? ovMark(humanTip(c)) : null,
         c.tps ? el("span", { class: "dim mono tps" }, `${c.tps} t/s`) : null,
         c.done_reason && c.done_reason !== "stop"
           ? el("span", { class: "dim mono tps s-bad", title: "generation stopped early — answer may be truncated/empty" },
@@ -3568,7 +3573,7 @@ async function viewSpeedtest() {
               paintBtn(); } })),
         el("td", null,
           el("span", { class: "model-name" },
-            isLeader ? "🏆 " : "", m.model), notesChip(m),
+            isLeader ? "🏆 " : "", m.model),
           isLive ? el("span", { class: "tk-livetag" },
             el("span", { class: "run-dot running" }, "●"),
             el("span", { class: "tk-livetxt" }, " live")) : null),
