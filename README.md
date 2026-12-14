@@ -64,6 +64,30 @@ qsieve init                # creates data dirs + default config
 qsieve serve               # http://127.0.0.1:8399
 ```
 
+On first start the daemon prints two lines — open the `login →` URL in
+your browser and you're in:
+
+```
+QuantSieve → http://127.0.0.1:8399
+login → http://127.0.0.1:8399/?token=27c37233…
+```
+
+### The token
+
+QuantSieve is a localhost-only server protected by a single token —
+anyone with it can launch runs, pull or delete models and write tests,
+so treat it like a password.
+
+- Lives at `~/.config/quantsieve/token` (auto-generated, chmod 600,
+  never committed). `qsieve token` prints it + a fresh login URL.
+- The browser stores it as an HttpOnly cookie after the first `?token=`
+  or `/login` sign-in — you won't type it again.
+- API clients send `Authorization: Bearer <token>` — only `/api/health`,
+  `/api/login` and the login page's static assets are reachable without it.
+- Host and Origin headers are checked: non-localhost Host is refused,
+  and mutating requests with a non-local Origin are dropped (drive-by
+  POST and DNS-rebinding guards).
+
 Dev mode without installing: `uv run qsieve serve`.
 
 ## Agent skill — `skills/quantsieve/`
@@ -94,6 +118,7 @@ qsieve run -t pl-* -t en-logic-* -m qwen3.8:27b [-m llama3.2:3b]
 qsieve leaderboard                    # score matrix
 qsieve results -r <run_id> [-v]       # per-case outputs
 qsieve validate tests/my-test.yaml    # lint a test file
+qsieve token                          # auth token + one-click login URL
 qsieve serve [--port 8399]
 ```
 
@@ -190,8 +215,9 @@ under test is injected automatically. Grade with `verify_script`.
 
 ## Assumptions & non-goals (v1)
 
-- Local-first: Ollama and OpenCode on the same machine. No auth on the UI —
-  bind to localhost (default) or put it behind your own proxy.
+- Local-first: Ollama and OpenCode on the same machine. The UI/API is
+  token-protected (see Install → The token) and localhost-bound — if you
+  need remote access, put it behind your own proxy *and* keep auth on.
 - One concurrent run by default (VRAM safety); raise
   `max_concurrent_runs` in config if your GPUs allow more. Extra launches
   queue — runs execute strictly one at a time.

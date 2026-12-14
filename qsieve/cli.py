@@ -16,7 +16,7 @@ from rich.live import Live
 from rich.table import Table
 from rich.text import Text
 
-from .config import get_config
+from .config import ensure_token, get_config
 from .db import DB
 from .engine.aliases import canonical_model, resolve_model, registry_name
 from .engine.ollama import OllamaClient, hardware_string
@@ -53,9 +53,17 @@ def serve(
     """Start the QuantSieve web UI."""
     from .server import serve as _serve
 
-    cfg = get_config()
-    console.print(f"[bold cyan]QuantSieve[/] → http://{host}:{port or cfg.port}")
     _serve(port=port, host=host)
+
+
+@app.command()
+def token():
+    """Print the daemon auth token + one-click login URL."""
+    cfg = get_config()
+    tok = ensure_token(cfg.conf_dir)
+    console.print(f"[bold]token[/] {tok}")
+    console.print(f"[bold]login[/] http://127.0.0.1:{cfg.port}/?token={tok}")
+    console.print("[dim]API: Authorization: Bearer <token> — or the qsieve_token cookie[/]")
 
 
 # ------------------------------------------------------------------ run

@@ -155,6 +155,9 @@ cases:
 
 ## Filtering the API (labels + name search)
 
+All `/api/*` endpoints need `Authorization: Bearer <token>` — the daemon
+token lives at `~/.config/quantsieve/token` (`qsieve token` prints it).
+
 Tests and leaderboard results are filterable — same semantics everywhere:
 OR within a key, AND across keys. `key` alone = "has the key";
 `key:_none` = "lacks the key". `q` = comma-separated substrings on

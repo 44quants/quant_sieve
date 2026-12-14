@@ -33,7 +33,10 @@ async function _apiErr(r) {
   const j = await r.json().catch(() => null);
   return new Error(j?.detail || `HTTP ${r.status}`);
 }
-const _fetch = (p, init) => fetch(p, { signal: AbortSignal.timeout(20000), ...init });
+const _fetch = (p, init) => fetch(p, { signal: AbortSignal.timeout(20000), ...init }).then(r => {
+  if (r.status === 401) { location.href = "/login"; throw new Error("auth"); }
+  return r;
+});
 const api = {
   async get(p) { const r = await _fetch(p); if (!r.ok) throw await _apiErr(r); return r.json(); },
   async post(p, body) {
@@ -523,11 +526,13 @@ function yamlList(item, indent) {
 const toYAML = obj => yamlMap(obj, 0);
 
 // ---------------------------------------------------------------- SSE bus
-const bus = new EventSource("/api/events");
 const busListeners = new Set();
-bus.onmessage = e => {
-  try { const ev = JSON.parse(e.data); busListeners.forEach(fn => fn(ev)); } catch {}
-};
+function connectBus() {
+  const bus = new EventSource("/api/events");
+  bus.onmessage = e => {
+    try { const ev = JSON.parse(e.data); busListeners.forEach(fn => fn(ev)); } catch {}
+  };
+}
 
 // ---------------------------------------------------------------- state
 let routeCleanup = null;
@@ -3523,5 +3528,18 @@ window.addEventListener("hashchange", () => {
   setActiveNav((NAV_OF.find(([p]) => location.hash.startsWith(p)) || [0, "dash"])[1]);
   route();
 });
-checkOllama();
-route();
+// one-click login: /?token=<tok> → trade for the cookie, scrub the URL
+(async () => {
+  const t = new URLSearchParams(location.search).get("token");
+  if (t) {
+    try {
+      await fetch("/api/login", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: t }) });
+    } catch {}
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
+  connectBus();
+  checkOllama();
+  route();
+})();

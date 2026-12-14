@@ -13,6 +13,7 @@ Data lives in QSIEVE_HOME (default ~/.local/share/quantsieve):
 from __future__ import annotations
 
 import os
+import secrets
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,10 +23,37 @@ APP_NAME = "quantsieve"
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 
 
-def _config_file() -> Path:
+def _conf_dir() -> Path:
     xdg = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg) if xdg else Path.home() / ".config"
-    return base / APP_NAME / "config.toml"
+    return base / APP_NAME
+
+
+def _config_file() -> Path:
+    return _conf_dir() / "config.toml"
+
+
+def ensure_token(conf_dir: Path | None = None) -> str:
+    """Daemon auth token — generated once, lives in conf dir (mode 600).
+
+    `qsieve token` prints it; API clients send `Authorization: Bearer <token>`
+    or the qsieve_token cookie.
+    """
+    conf_dir = conf_dir or _conf_dir()
+    f = conf_dir / "token"
+    try:
+        t = f.read_text().strip()
+        if t:
+            if f.stat().st_mode & 0o077:
+                f.chmod(0o600)
+            return t
+    except FileNotFoundError:
+        pass
+    conf_dir.mkdir(parents=True, exist_ok=True)
+    t = secrets.token_hex(24)
+    f.write_text(t + "\n")
+    f.chmod(0o600)
+    return t
 
 
 def _load_file_config() -> dict:
@@ -52,6 +80,10 @@ class Config:
     @property
     def db_path(self) -> Path:
         return self.home / "qsieve.db"
+
+    @property
+    def conf_dir(self) -> Path:
+        return _conf_dir()
 
     @property
     def user_tests_dir(self) -> Path:

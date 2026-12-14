@@ -1,11 +1,15 @@
 """FastAPI server: REST API + SSE progress stream + static web UI.
 
 The UI is dependency-free vanilla JS served from qsieve/web/.
+Every endpoint needs the auth token (Bearer or qsieve_token cookie) except
+/api/health, /api/login, /login and the static assets the login flow needs.
+`qsieve token` prints it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import re
 import threading
@@ -14,12 +18,13 @@ from typing import Any
 
 import httpx
 import yaml
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import (
+    FileResponse, JSONResponse, RedirectResponse, StreamingResponse)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .config import Config, get_config
+from .config import Config, ensure_token, get_config
 from .db import DB
 from .engine.aliases import registry_name
 from .engine.ollama import OllamaClient
@@ -35,6 +40,10 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 # request models must live at module scope so FastAPI can resolve
 # the string annotations under `from __future__ import annotations`
+class LoginBody(BaseModel):
+    token: str
+
+
 class ValidateBody(BaseModel):
     yaml: str
 
@@ -172,7 +181,61 @@ def _spec_summary(t: TestSpec) -> dict[str, Any]:
 def create_app(cfg: Config | None = None) -> FastAPI:
     cfg = cfg or get_config()
     state = AppState(cfg)
+    token = ensure_token(cfg.conf_dir)
     app = FastAPI(title="QuantSieve", version="0.1.0")
+
+    # ------------------------------------------------------------ auth
+    # Token auth + host/origin guards. Localhost-only doesn't stop drive-by
+    # browser POSTs to 127.0.0.1 — the token does; the Host/Origin checks
+    # stop DNS-rebinding and cross-site form posts before that.
+    # Public: the login flow itself + the static assets index.html needs
+    # before the ?token= bootstrap can trade the URL token for the cookie.
+    OPEN_PATHS = {"/login", "/api/login", "/api/health",
+                  "/style.css", "/app.js", "/logo.svg",
+                  "/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"}
+    LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+    @app.middleware("http")
+    async def auth(req: Request, call_next):
+        path = req.url.path
+        host = (req.headers.get("host") or "").rsplit(":", 1)[0].strip("[]")
+        if host not in LOCAL_HOSTS:
+            return JSONResponse({"detail": "forbidden host"}, 403)
+        if req.method in ("POST", "PUT", "DELETE", "PATCH"):
+            origin = req.headers.get("origin")
+            if origin is not None:
+                oh = (origin.split("://", 1)[-1]
+                      .rsplit(":", 1)[0].strip("[]"))
+                if oh not in LOCAL_HOSTS:
+                    return JSONResponse({"detail": "forbidden origin"}, 403)
+        if path in OPEN_PATHS:
+            return await call_next(req)
+        tok = ((req.headers.get("authorization") or "")
+               .removeprefix("Bearer ").strip()
+               or req.cookies.get("qsieve_token")
+               or req.query_params.get("token"))
+        if not tok or not hmac.compare_digest(tok, token):
+            if path.startswith("/api/") or req.method != "GET":
+                return JSONResponse({"detail": "unauthorized — run "
+                                            "`qsieve token` for the API token"}, 401)
+            return RedirectResponse("/login")
+        return await call_next(req)
+
+    @app.get("/api/health")
+    def health():
+        return {"ok": True, "version": "0.1.0"}
+
+    @app.post("/api/login")
+    def login(body: LoginBody):
+        if not hmac.compare_digest(body.token.strip(), token):
+            return JSONResponse({"ok": False}, 401)
+        r = JSONResponse({"ok": True})
+        r.set_cookie("qsieve_token", token, httponly=True, samesite="strict")
+        return r
+
+    @app.get("/login", include_in_schema=False)
+    def login_page():
+        return FileResponse(WEB_DIR / "login.html")
 
     _MAX_YAML = 512 * 1024  # test specs are small; refuse blobs (yaml-parse memory bomb guard)
     _MODEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$")
@@ -203,6 +266,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return {
             "name": "QuantSieve",
             "purpose": "Benchmark harness for small local LLMs (ollama + OpenCode agentic runs).",
+            "auth": "all endpoints need Authorization: Bearer <token> — `qsieve token` prints it (qsieve_token cookie or ?token= also accepted)",
             "ui": "/",
             "openapi": "/openapi.json",
             "docs": "/docs",
@@ -999,4 +1063,8 @@ def serve(port: int | None = None, host: str = "127.0.0.1") -> None:
     import uvicorn
 
     cfg = get_config()
-    uvicorn.run(create_app(cfg), host=host, port=port or cfg.port, log_level="warning")
+    app = create_app(cfg)
+    tok = ensure_token(cfg.conf_dir)
+    print(f"QuantSieve → http://{host}:{port or cfg.port}", flush=True)
+    print(f"login → http://{host}:{port or cfg.port}/?token={tok}", flush=True)
+    uvicorn.run(app, host=host, port=port or cfg.port, log_level="warning")

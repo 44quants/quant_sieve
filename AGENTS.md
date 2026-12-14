@@ -10,9 +10,14 @@ Authoring tests or driving benchmarks? `skills/quantsieve/SKILL.md` is
 the distilled playbook — workflows, graders, GPU etiquette.
 
 - **Server**: `uv run qsieve serve` → `http://127.0.0.1:8399`
+- **Auth**: every endpoint needs the daemon token — Bearer header or
+  `qsieve_token` cookie; `?token=` query param also works (one-click login
+  URL). Token at `~/.config/quantsieve/token` (mode 600);
+  `qsieve token` prints it + login URL. `/login` is the browser page;
+  only `/api/health`, `/api/login` and login-flow assets are public.
 - **Machine-readable manifest**: `GET /api/agent` — endpoints, concepts,
   workflows in one JSON doc. Start there.
-- **OpenAPI**: `/openapi.json`, interactive docs at `/docs`
+- **OpenAPI**: `/openapi.json`, interactive docs at `/docs` (both auth-gated)
 - **Test-authoring spec for agents**: `qsieve agent-prompt` (also
   `qsieve/agent_instructions.md`) — write a YAML test, validate with
   `qsieve validate <file>` or `POST /api/tests/validate`
@@ -20,6 +25,11 @@ the distilled playbook — workflows, graders, GPU etiquette.
   not direct writes.
 - **Config**: `~/.config/quantsieve/config.toml` (ollama_url, timeouts,
   `max_concurrent_runs`)
+
+```bash
+TOKEN=$(cat ~/.config/quantsieve/token)    # or `qsieve token`
+H="Authorization: Bearer $TOKEN"
+```
 
 ## Common tasks
 
@@ -33,11 +43,11 @@ uv run qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b
 uv run qsieve run -t agentic-forge -m qwen4:35b-a3b-q4_K_M -c vm-opt
 
 # API — returns immediately; runs queue, one GPU job at a time
-curl -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
+curl -H "$H" -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
 # subset of cases: options.cases = {test_id: [case_id, ...]}
-curl -X POST :8399/api/launch -d '{"tests":["agentic-forge"],"models":["qwen4:35b-a3b-q4_K_M"],"options":{"cases":{"agentic-forge":["vm-opt"]}}}'
-curl :8399/api/runs/<run_id>          # poll until "active": false
-curl :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
+curl -H "$H" -X POST :8399/api/launch -d '{"tests":["agentic-forge"],"models":["qwen4:35b-a3b-q4_K_M"],"options":{"cases":{"agentic-forge":["vm-opt"]}}}'
+curl -H "$H" :8399/api/runs/<run_id>          # poll until "active": false
+curl -H "$H" :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 ```
 
 ### Inspect results
@@ -46,7 +56,7 @@ curl :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 uv run qsieve status [-w 5]                # live view: resident models, running case, queue
 uv run qsieve leaderboard
 uv run qsieve results -r <run_id> [-v]     # per-case scores + responses
-curl :8399/api/leaderboard
+curl -H "$H" :8399/api/leaderboard
 ```
 
 ### Judge cases needing review
@@ -64,22 +74,22 @@ uv run qsieve judge -m <model> -r <run_id>                  # one run's pending
 uv run qsieve judge -m <model> --result 12 --result 13      # specific cases
 
 # API — background job, sequential
-curl -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
-curl :8399/api/review/judge            # poll {running,done,total,judged,errors}
-curl :8399/api/review                  # the queue (rubric+reference attached)
-curl -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"}'
+curl -H "$H" -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
+curl -H "$H" :8399/api/review/judge            # poll {running,done,total,judged,errors}
+curl -H "$H" :8399/api/review                  # the queue (rubric+reference attached)
+curl -H "$H" -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"}'
 ```
 
 ### Manage models
 
 ```bash
-curl :8399/api/models                  # + shared_with (blob sharing) + 'missing' (results
+curl -H "$H" :8399/api/models            # + shared_with (blob sharing) + 'missing' (results
                                        #   under names no longer in ollama — renamed/deleted)
-curl -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
-curl -X DELETE :8399/api/models/<name> # archives benchmark data (restorable); on a name
+curl -H "$H" -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
+curl -H "$H" -X DELETE :8399/api/models/<name> # archives benchmark data (restorable); on a name
                                        #   already gone from ollama it just archives
-curl :8399/api/models/archived ; curl -X POST :8399/api/models/<name>/unarchive
-curl -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<existing tag>"}'
+curl -H "$H" :8399/api/models/archived ; curl -H "$H" -X POST :8399/api/models/<name>/unarchive
+curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<existing tag>"}'
                                        # model renamed in ollama → move its history
                                        # onto the new tag (CLI: qsieve relink old new)
 ```

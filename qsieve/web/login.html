@@ -1,0 +1,15 @@
+<!DOCTYPE html><html><head><meta charset="UTF-8"><title>QuantSieve login</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="stylesheet" href="/style.css"></head><body>
+<main style="max-width:380px;margin:16vh auto;text-align:center">
+<img src="/logo.svg" alt="" style="height:56px;margin-bottom:14px">
+<div class="card" style="text-align:left">
+  <h1 style="display:flex;align-items:baseline;gap:10px">QuantSieve
+    <span class="dim" style="font-size:12px;font-weight:400">small models benchmark</span></h1>
+  <p class="dim">daemon token (from <code>qsieve token</code>):</p>
+<form onsubmit="event.preventDefault();fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:document.getElementById('t').value})}).then(r=>{if(r.ok)location='/';else alert('bad token')}).catch(()=>alert('server unreachable'))">
+<input id="t" type="password" autocomplete="off" autofocus style="width:100%;padding:8px;background:var(--bg3);border:1px solid var(--line2);color:var(--fg);border-radius:8px;font-family:var(--mono)">
+<button class="primary" style="margin-top:10px;width:100%">enter</button></form>
+<p class="dim" style="margin-top:12px;font-size:11px">tip: <code>qsieve token</code> prints a one-click login URL</p>
+</div></main></body></html>
