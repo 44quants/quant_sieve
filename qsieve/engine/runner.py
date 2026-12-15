@@ -53,6 +53,18 @@ class EventBus:
             except queue.Full:
                 pass
 
+    SHUTDOWN: dict = {"type": "__shutdown__"}
+
+    def close(self) -> None:
+        """Wake SSE subscribers so their request tasks end on shutdown."""
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(self.SHUTDOWN)
+            except queue.Full:
+                pass
+
 
 def _norm_text(t: str | None) -> str:
     """Whitespace-insensitive compare for verdict carry — content must match."""

@@ -202,6 +202,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return _token_cache["val"]
 
     app = FastAPI(title="QuantSieve", version="0.1.0")
+    app.state.bus = state.bus
 
     # ------------------------------------------------------------ auth
     # Token auth + host/origin guards. Localhost-only doesn't stop drive-by
@@ -1105,6 +1106,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 while True:
                     try:
                         ev = await asyncio.wait_for(asyncio.to_thread(q.get, True, 0.5), timeout=30)
+                        if ev is EventBus.SHUTDOWN:
+                            break
                         yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
                     except (asyncio.TimeoutError, Exception):
                         yield ": hb\n\n"
@@ -1131,4 +1134,13 @@ def serve(port: int | None = None, host: str = "127.0.0.1") -> None:
     tok = ensure_token(cfg.conf_dir)
     print(f"QuantSieve → http://{host}:{port or cfg.port}", flush=True)
     print(f"login → http://{host}:{port or cfg.port}/?token={tok}", flush=True)
-    uvicorn.run(app, host=host, port=port or cfg.port, log_level="warning")
+    # open SSE connections hold the shutdown otherwise → zombie daemon;
+    # closing the bus lets their tasks end before the graceful timeout
+    class _Server(uvicorn.Server):
+        async def shutdown(self, sockets=None) -> None:
+            app.state.bus.close()
+            await super().shutdown(sockets)
+
+    _Server(uvicorn.Config(app, host=host, port=port or cfg.port,
+                           log_level="warning",
+                           timeout_graceful_shutdown=3)).run()
