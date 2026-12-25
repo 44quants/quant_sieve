@@ -1157,7 +1157,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             }
             for k in ("_tps", "_ttft", "_timeouts", "_cases"):
                 del m[k]
-        return {"models": list(models.values())}
+        # plain data already: FastAPI's encoder would walk every cell again
+        return JSONResponse({"models": list(models.values())})
 
     # ------------------------------------------------------------ SSE
 

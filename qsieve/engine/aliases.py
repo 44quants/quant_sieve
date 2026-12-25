@@ -10,6 +10,7 @@ run options as `launched_tag`.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 import httpx
 
@@ -20,6 +21,7 @@ _CTX_VARIANT_RE = re.compile(r"-qs\d+k:")   # runner-internal tags — never can
 _CTX_NAME_SUFFIX = re.compile(r"(?:-\d+[kKmM])+(?=-|:|$)")
 
 
+@lru_cache(maxsize=4096)
 def registry_name(tag: str) -> str:
     """Registry-style identity: strip local context variants from the name
     part. 'qwen4-1m:35b-a3b-q4_K_M' -> 'qwen4:35b-a3b-q4_K_M'."""

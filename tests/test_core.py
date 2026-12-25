@@ -333,3 +333,20 @@ def test_model_digest_comes_from_the_tag_list(monkeypatch):
     assert client._digest("a") == "one"
     assert client._digest("org/b:4b") == "two"
     assert client._digest("gone:1b") == ""
+
+
+def test_leaderboard_stays_fast_with_many_results(tmp_path):
+    import time
+
+    db = DB(tmp_path / "q.db")
+    for m in range(20):
+        rid = f"{m:012x}"
+        db._conn.execute("INSERT INTO runs(id, model, status, created_at) VALUES (?,?,?,?)",
+                       (rid, f"m{m}-256k:4b", "completed", f"2026-01-{m + 1:02d}"))
+        db._conn.executemany(
+            "INSERT INTO case_results(run_id, test_id, case_id, status, score_auto, created_at) VALUES (?,?,?,?,?,?)",
+            [(rid, f"t{t}", f"c{c}", "scored", 100, "2026") for t in range(50) for c in range(10)])
+    t0 = time.perf_counter()
+    cells = db.leaderboard()
+    assert len(cells) == 1000 and cells[0]["model"] == "m0:4b" and cells[0]["n"] == 10
+    assert time.perf_counter() - t0 < 2

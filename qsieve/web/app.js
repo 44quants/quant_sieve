@@ -116,9 +116,9 @@ const humanTip = r => {
 };
 
 function scoreCell(score, pending, nHuman, nFailed) {
-  return el("span", { class: "scorebar " + scoreClass(score) },
-    el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
-    el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
+  // one node per cell (the bar is ::before): a big matrix has 10,000 of these
+  return el("span", { class: "scorebar " + scoreClass(score), style: `--s:${score ?? 0}%` },
+    fmtScore(score),
     nHuman ? ovMark(`${plural(nHuman, "case")} scored by human review / judge`, nHuman) : null,
     pending ? el("span", { class: "chip", "data-tip": `${plural(pending, "case")} awaiting human review` }, `${pending}⧖`) : null,
     nFailed ? el("span", { class: "chip", "data-tip": `${plural(nFailed, "case")} errored or timed out — counted as 0` }, `${nFailed}⚠`) : null);
@@ -887,11 +887,17 @@ async function viewDashboard() {
   oV.onclick = () => { lbFilter.orient = "v"; paintOrient(); applyFilter(); };
   paintOrient();
 
-  const modelBox = el("div", { class: "facet-row", style: "margin-top:6px" },
+  const modelBox = el("div", { class: "facet-row model-chips", style: "margin-top:6px" },
     el("span", { class: "facet-key" }, "models:"));
   function paintModelChips() {
+    const at = modelBox.scrollTop;
+    requestAnimationFrame(() => { modelBox.scrollTop = at; });
     modelBox.innerHTML = "";
     modelBox.append(el("span", { class: "facet-key" }, "models:"));
+    modelBox.append(el("span", { class: "sel-links" },
+      el("a", { href: "#", onclick: e => { e.preventDefault(); lbFilter.models = null; paintModelChips(); applyFilter(); } }, "all"),
+      " · ",
+      el("a", { href: "#", onclick: e => { e.preventDefault(); lbFilter.models = new Set(); paintModelChips(); applyFilter(); } }, "none")));
     const sel = lbFilter.models || new Set(lb.models.map(m => m.model));
     lb.models.forEach(m => {
       const on = sel.has(m.model);
@@ -905,10 +911,6 @@ async function viewDashboard() {
       };
       modelBox.append(chip);
     });
-    modelBox.append(el("span", { class: "sel-links" },
-      el("a", { href: "#", onclick: e => { e.preventDefault(); lbFilter.models = null; paintModelChips(); applyFilter(); } }, "all"),
-      " · ",
-      el("a", { href: "#", onclick: e => { e.preventDefault(); lbFilter.models = new Set(); paintModelChips(); applyFilter(); } }, "none")));
   }
   paintModelChips();
 
@@ -1106,7 +1108,7 @@ async function viewDashboard() {
             const td = el("td", { class: "num lb-cell" + (ct.first ? " cat-first" : ""),
               "data-tip": `${ct.id} · ${m.model} — click for details / rerun` });
             if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human, cell.n_failed));
-            else td.append(el("span", { class: "dim" }, "–"));
+            else td.append("–"), td.classList.add("dim");
             td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
             return td;
           }),
@@ -1220,7 +1222,7 @@ async function viewDashboard() {
               const cell = m.tests[tid];
               const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
               if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human, cell.n_failed));
-              else td.append(el("span", { class: "dim" }, "–"));
+              else td.append("–"), td.classList.add("dim");
               td.onclick = e => { e.stopPropagation(); cellModal(m, t, cell, lb.models); };
               return td;
             })));
@@ -3060,7 +3062,32 @@ async function viewSpeedtest() {
   // failures (error/timeout/aborted) stay loud red.
   const shellCls = s => s == null ? "" : s >= 70 ? " good" : s >= 40 ? " mid" : " bad";
   const fuelStates = new WeakMap();
+  // More cases than the gauge has room for: neighbours share a shell.
+  function bundle(states, caseMs, burnFrac, scores, names, room) {
+    const size = Math.ceil(states.length / room), out = { states: [], ms: [], scores: [], names: [], burn: 0 };
+    const left = s => ["pending", "queued", "running"].includes(s);
+    for (let i = 0; i < states.length; i += size) {
+      const idx = [...Array(Math.min(size, states.length - i)).keys()].map(k => k + i);
+      const ms = idx.reduce((a, k) => a + (caseMs?.[k] ?? 1), 0);
+      const open = idx.filter(k => left(states[k])).length;
+      const got = idx.map(k => scores?.[k]).filter(s => s != null);
+      const burning = idx.some(k => states[k] === "running") || (open && open < idx.length);
+      if (burning) out.burn = idx.reduce((a, k) => a + (caseMs?.[k] ?? 1) *
+        (states[k] === "running" ? Math.min(1, burnFrac || 0) : left(states[k]) ? 0 : 1), 0) / (ms || 1);
+      out.states.push(burning ? "running" : open ? "pending" : "scored");
+      out.ms.push(ms);
+      out.scores.push(got.length ? got.reduce((a, b) => a + b, 0) / got.length : null);
+      out.names.push(names?.[idx[0]] ? `${names[idx[0]]} … ${names[idx.at(-1)]}` : null);
+    }
+    return out;
+  }
   function paintTicks(g, states, caseMs, burnFrac, color, scores, names) {
+    const nLeft = states.filter(s => ["pending", "queued", "running"].includes(s)).length;
+    const room = Math.max(30, Math.floor((rowsBox.clientWidth || 800) / 7));
+    if (states.length > room) {
+      const b = bundle(states, caseMs, burnFrac, scores, names, room);
+      ({ states, scores, names } = b); caseMs = b.ms; burnFrac = b.burn;
+    }
     let st = fuelStates.get(g);
     const sig = states.join();
     if (!st || st.sig !== sig) {
@@ -3092,7 +3119,7 @@ async function viewSpeedtest() {
           ? `linear-gradient(180deg, ${color}, color-mix(in srgb, ${color} 72%, #000))`
         : "";   // husks: CSS score tints (or amber/dead fallbacks)
     });
-    return states.filter(s => ["pending", "queued", "running"].includes(s)).length;
+    return nLeft;
   }
   function paintFuel(states, names, caseMs, burnFrac, overMs, burnTid, color, scores) {
     const left = paintTicks(mainFuel.g, states, caseMs, burnFrac, color, scores, names);
@@ -3430,6 +3457,8 @@ async function viewSpeedtest() {
         r.bot = makeBot("x");
         r.bot.div.style.setProperty("--botc", r.color);
         r.bot.lab.style.color = r.color;
+        // a crowd's names would pile up; the gauges below carry the colours
+        r.bot.div.classList.toggle("nameless", racers.length > 5 && !r.isLeader);
         r.fuel = fuelRow(r.name, r.color);
         r.fuel.el.classList.add("x");
         rowsBox.append(r.fuel.el);
