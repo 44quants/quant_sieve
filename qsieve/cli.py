@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -13,12 +14,14 @@ import typer
 from rich import box
 from rich.console import Console, Group
 from rich.live import Live
+from rich.markup import escape
 from rich.table import Table
 from rich.text import Text
 
-from .config import ensure_token, get_config, rotate_token
+from . import __version__
+from .config import ConfigError, ensure_token, get_config, rotate_token
 from .db import DB
-from .engine.aliases import canonical_model, resolve_model, registry_name
+from .engine.aliases import registry_name, resolve_model
 from .engine.ollama import OllamaClient, hardware_string
 from .engine.runner import EventBus, RunJob, Runner
 from .engine.runlock import RunLock, RunLockError
@@ -30,8 +33,20 @@ app = typer.Typer(
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
-console = Console()
+console = Console(highlight=False)
 err_console = Console(stderr=True)
+
+
+def _version(show: bool) -> None:
+    if show:
+        print(f"qsieve {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _main(version: bool = typer.Option(False, "--version", callback=_version,
+                                       is_eager=True, help="Print the version.")):
+    pass
 
 
 def _ctx() -> tuple:
@@ -84,10 +99,10 @@ def run(
     """Run tests against model(s) in the foreground."""
     cfg, db, tests, errors, bus, runner = _ctx()
     for e in errors:
-        err_console.print(f"[yellow]spec warning[/] {e}")
+        err_console.print(f"[yellow]spec warning[/] {escape(e)}")
     specs = match_tests(tests, test)
     if not specs:
-        err_console.print(f"[red]No tests match {test}[/] — see 'qsieve list tests'")
+        err_console.print(f"[red]No tests match {escape(', '.join(test))}[/] — see 'qsieve list tests'")
         raise typer.Exit(1)
     console.print(f"[bold]{len(specs)}[/] test(s) × [bold]{len(model)}[/] model(s)")
 
@@ -108,6 +123,7 @@ def run(
         options["cases"] = only
         specs = Runner.filter_cases(specs, only)
 
+    bad = 0
     shared_options = options
     for m in model:
         options = shared_options.copy()  # launched_tag belongs to this model only
@@ -140,13 +156,25 @@ def run(
             for c in t.cases:
                 db.add_case(run_id, t.id, c.id)
 
+        lock.describe(run_id=run_id)
         console.rule(f"[bold cyan]run {run_id}[/] — [magenta]{m}[/]")
         done = threading.Event()
-        _cli_progress(bus, run_id, done)
-        runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=run_tag, options=options), lock=lock)
-        done.set()
+        watcher = _cli_progress(bus, run_id, done)
+        try:
+            runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=run_tag, options=options), lock=lock)
+        except KeyboardInterrupt:
+            err_console.print(f"\n[red]aborted[/] run {run_id}")
+            raise typer.Exit(130) from None
+        finally:
+            watcher.join(2)       # let it print the last case
+            done.set()
         run = db.get_run(run_id)
-        console.print(f"run [bold]{run_id}[/] → [{_status_color(run['status'])}]{run['status']}[/]")
+        failed = sum(c["status"] in ("error", "timeout") for c in db.get_cases(run_id))
+        bad += failed + (run["status"] != "completed")
+        console.print(f"run [bold]{run_id}[/] → [{_status_color(run['status'])}]{run['status']}[/]"
+                      + (f" · [red]{failed} without an answer[/]" if failed else ""))
+    if bad:
+        raise typer.Exit(2)     # so scripts can tell
 
 
 def _status_color(s: str) -> str:
@@ -155,7 +183,7 @@ def _status_color(s: str) -> str:
             "running": "cyan", "pending": "dim"}.get(s, "white")
 
 
-def _cli_progress(bus: EventBus, run_id: str, done: threading.Event) -> None:
+def _cli_progress(bus: EventBus, run_id: str, done: threading.Event) -> threading.Thread:
     q = bus.subscribe()
 
     def watch() -> None:
@@ -169,7 +197,6 @@ def _cli_progress(bus: EventBus, run_id: str, done: threading.Event) -> None:
                 continue
             t = ev.get("type")
             if t == "case_start":
-                cur_case = (ev["test_id"], ev["case_id"])
                 console.print(f"  [cyan]▸[/] {ev['test_id']}[dim]/{ev['case_id']}[/] ", end="")
                 buf.clear()
             elif t == "delta":
@@ -183,7 +210,9 @@ def _cli_progress(bus: EventBus, run_id: str, done: threading.Event) -> None:
                 break
         bus.unsubscribe(q)
 
-    threading.Thread(target=watch, daemon=True).start()
+    th = threading.Thread(target=watch, daemon=True)
+    th.start()
+    return th
 
 
 # ------------------------------------------------------------------ list
@@ -216,7 +245,7 @@ def list_tests_cmd(
                     str(len(t.cases)), lbl, ",".join(t.tags))
     console.print(tbl)
     for e in errors:
-        err_console.print(f"[yellow]spec warning[/] {e}")
+        err_console.print(f"[yellow]spec warning[/] {escape(e)}")
 
 
 @list_app.command("labels")
@@ -321,12 +350,12 @@ def _status_view(cfg, db, client) -> Group:
 
     if queued:
         parts.append(Text.from_markup(
-            f"\n[bold]queued[/]: " + " · ".join(f"{r['id']} ({registry_name(r['model'])})" for r in queued)))
+            "\n[bold]queued[/]: " + " · ".join(f"{r['id']} ({registry_name(r['model'])})" for r in queued)))
 
     done_runs = [r for r in runs if r["status"] in ("completed", "failed", "aborted")][:3]
     if done_runs:
         parts.append(Text.from_markup(
-            f"\n[bold]recent[/]: " + " · ".join(
+            "\n[bold]recent[/]: " + " · ".join(
                 f"{r['id']} {registry_name(r['model'])} [{_status_color(r['status'])}]{r['status']}[/] {r['n_done']}/{r['n_cases']}"
                 for r in done_runs)))
     return Group(*parts)
@@ -343,9 +372,12 @@ def status(
     if watch:
         with Live(_status_view(cfg, db, client), console=console,
                   refresh_per_second=4) as live:
-            while True:
-                time.sleep(watch)
-                live.update(_status_view(cfg, db, client))
+            try:
+                while True:
+                    time.sleep(watch)
+                    live.update(_status_view(cfg, db, client))
+            except KeyboardInterrupt:
+                pass
     else:
         console.print(_status_view(cfg, db, client))
 
@@ -417,46 +449,68 @@ def carry_verdicts():
 # ------------------------------------------------------------------ leaderboard
 
 @app.command()
-def leaderboard():
-    """Show the leaderboard (latest completed run per model×test)."""
-    cfg, db, tests, _, _, _ = _ctx()
+def leaderboard(
+    by_test: bool = typer.Option(False, "--tests", help="Every test, one per row."),
+):
+    """Show the leaderboard: the latest result per model and case."""
+    _, db, tests, *_ = _ctx()
     rows = db.leaderboard()
     if not rows:
         console.print("[dim]No completed runs yet.[/]")
         return
-    test_ids = sorted({r["test_id"] for r in rows})
-    cats = {tid: tests[tid].category if tid in tests else "?" for tid in test_ids}
-    tbl = Table(box=box.SIMPLE, header_style="bold")
-    tbl.add_column("model")
-    tbl.add_column("quant")
-    tbl.add_column("t/s", justify="right")
-    tbl.add_column("ttft s", justify="right")
-    for tid in test_ids:
-        tbl.add_column(tid, justify="right")
+    cat_of = {tid: t.category for tid, t in tests.items()}
     models_map: dict[str, dict] = {}
     for r in rows:
-        m = models_map.setdefault(r["model"], {"meta": json.loads(r["model_meta_json"] or "{}"), "tests": {}, "tps": [], "ttft": []})
+        if r["test_id"] not in tests:
+            continue
+        m = models_map.setdefault(r["model"], {"meta": json.loads(r["model_meta_json"] or "{}"),
+                                               "tests": {}, "tps": []})
         m["tests"][r["test_id"]] = r
         if r.get("avg_tps") is not None:
             m["tps"].append(r["avg_tps"])
-        if r.get("avg_ttft") is not None:
-            m["ttft"].append(r["avg_ttft"])
-    for model, data in models_map.items():
-        tps = f"{sum(data['tps'])/len(data['tps']):.1f}" if data["tps"] else "–"
-        ttft = f"{sum(data['ttft'])/len(data['ttft'])/1000:.1f}" if data["ttft"] else "–"
-        cells = [model, data["meta"].get("quantization_level", "?"), tps, ttft]
-        for tid in test_ids:
-            r = data["tests"].get(tid)
-            if r is None:
-                cells.append("–")
-            else:
-                s = f"{r['score']:.0f}" if r["score"] is not None else "?"
-                if r["pending"]:
-                    s += f"[dim]({r['pending']}⏳)[/]"
-                cells.append(s)
-        tbl.add_row(*cells)
+
+    def mean(xs):
+        xs = [x for x in xs if x is not None]
+        return sum(xs) / len(xs) if xs else None
+
+    for m in models_map.values():
+        cats: dict[str, list] = {}
+        for tid, r in m["tests"].items():
+            cats.setdefault(cat_of[tid], []).append(r["score"])
+        m["cats"] = {c: mean(v) for c, v in cats.items()}
+        m["overall"] = mean(m["cats"].values())      # the same rule as the web UI
+
+    def cell(v, pending=0):
+        if v is None:
+            return "[dim]–[/]"
+        color = "green" if v >= 70 else "yellow" if v >= 40 else "red"
+        return f"[{color}]{v:.0f}[/]" + (f"[dim]·{pending}?[/]" if pending else "")
+
+    order = sorted(models_map.items(), key=lambda kv: -(kv[1]["overall"] or -1))
+    tbl = Table(box=box.SIMPLE, header_style="bold")
+    if by_test:
+        tbl.add_column("test", no_wrap=True)
+        for name, _ in order:
+            tbl.add_column(name.replace(":", ":\n"), justify="right", overflow="fold")
+        tbl.add_row("[bold]overall[/]", *(f"[bold]{cell(m['overall'])}[/]" for _, m in order))
+        for tid in sorted({t for _, m in order for t in m["tests"]}, key=lambda t: (cat_of[t], t)):
+            tbl.add_row(tid, *(cell(r["score"], r["pending"]) if (r := m["tests"].get(tid))
+                               else cell(None) for _, m in order))
+    else:
+        # "polish/grammar" and "polish/writing" show as one "polish" column
+        groups = sorted({c.split("/")[0] for _, m in order for c in m["cats"]})
+        tbl.add_column("model", no_wrap=True)
+        for c in ("t/s", "overall", *groups):
+            tbl.add_column(c, justify="right")
+        for name, m in order:
+            tps = mean(m["tps"])
+            tbl.add_row(name, f"{tps:.0f}" if tps else "–", f"[bold]{cell(m['overall'])}[/]",
+                        *(cell(mean(v for c, v in m["cats"].items() if c.split("/")[0] == g))
+                          for g in groups))
     console.print(tbl)
-    console.print("[dim]scores 0-100 · (N⏳) = cases awaiting human review[/]")
+    pend = sum(r["pending"] for r in rows)
+    console.print("[dim]scores 0-100, means of category means"
+                  + (f" · {pend} cases await review" if pend else "") + "[/]")
 
 
 # ------------------------------------------------------------------ results
@@ -505,7 +559,7 @@ def judge(
     for_model: Optional[str] = typer.Option(None, "--for-model", help="Judge only cases of this benchmarked model"),
 ):
     """LLM-as-judge: a strong model scores cases flagged needs_review."""
-    from .engine.judge import judge_case
+    from .engine.judge import grading_context, judge_case
 
     cfg, db, tests, errors, _, runner = _ctx()
     if result:
@@ -531,27 +585,21 @@ def judge(
     judged = failed = 0
     try:
         for i, it in enumerate(cases, 1):
-            t = tests.get(it["test_id"])
-            rubric = reference = tname = ""
-            if t:
-                tname = t.name
-                for c in t.cases:
-                    if c.id == it["case_id"]:
-                        rubric = c.grader.options.get("rubric", "")
-                        reference = c.grader.options.get("reference", "")
+            rubric, reference, tname = grading_context(tests, it)
             v = judge_case(runner.client, model, it, rubric=rubric,
                            reference=reference, test_name=tname)
             if v.error or v.score is None:
                 failed += 1
                 console.print(f"  [{i}/{len(cases)}] {it['test_id']}/{it['case_id']} "
-                              f"[red]judge failed:[/] {v.error or 'no score'}")
+                              f"[red]judge failed:[/] {escape(v.error or 'no score')}")
             else:
                 judged += 1
                 db.set_human_score(it["id"], v.score,
                                    f"[judge {model}] {v.rationale}")
                 console.print(f"  [{i}/{len(cases)}] {it['test_id']}/{it['case_id']} "
-                              f"→ [bold]{v.score:.0f}[/]  [dim]{v.rationale[:100]}[/]")
+                              f"→ [bold]{v.score:.0f}[/]  [dim]{escape(v.rationale[:100])}[/]")
     finally:
+        runner.client.unload(model)
         lock.release()
     console.print(f"judged [bold]{judged}[/] of {len(cases)}"
                   + (f" ([red]{failed} failed[/])" if failed else ""))
@@ -565,7 +613,7 @@ def validate(path: Path = typer.Argument(..., help="Test YAML file to validate")
     spec, errors = load_test_file(path)
     if errors:
         for e in errors:
-            err_console.print(f"[red]✗[/] {e}")
+            err_console.print(f"[red]✗[/] {escape(e)}")
         raise typer.Exit(1)
     console.print(f"[green]✓[/] {spec.id} — {len(spec.cases)} case(s), runner={spec.runner}")
 
@@ -574,7 +622,8 @@ def validate(path: Path = typer.Argument(..., help="Test YAML file to validate")
 def agent_prompt():
     """Print the test-authoring spec for AI agents (pipe it into your agent)."""
     p = Path(__file__).parent / "agent_instructions.md"
-    console.print(p.read_text(encoding="utf-8"))
+    # as is: rich would take [a, b] in the YAML examples for styling and drop it
+    sys.stdout.write(p.read_text(encoding="utf-8"))
 
 
 # ------------------------------------------------------------------ init
@@ -584,7 +633,7 @@ def init():
     """Create QuantSieve data dirs and a default config file."""
     cfg = get_config()
     cfg.ensure_dirs()
-    cfg_file = Path.home() / ".config" / "quantsieve" / "config.toml"
+    cfg_file = cfg.conf_dir / "config.toml"
     if not cfg_file.exists():
         cfg_file.parent.mkdir(parents=True, exist_ok=True)
         cfg_file.write_text(
@@ -592,7 +641,8 @@ def init():
             f'# ollama_url = "{cfg.ollama_url}"\n'
             f"# port = {cfg.port}\n"
             "# default_num_ctx = 8192\n"
-            "# max_concurrent_runs = 1\n",
+            "# default_timeout_s = 900      # per case\n"
+            "# allow_unsandboxed = false    # run model-written code without bubblewrap\n",
             encoding="utf-8",
         )
     console.print(f"[green]✓[/] home: {cfg.home}")
@@ -600,5 +650,35 @@ def init():
     console.print(f"[green]✓[/] config: {cfg_file}")
 
 
+@app.command()
+def service(action: str = typer.Argument("show", help="show | install | uninstall")):
+    """The daemon as a systemd user unit — survives crashes and reboots."""
+    from . import service as svc
+    if action == "show":
+        print(svc.unit_text(), end="")
+    elif action == "install":
+        try:
+            p = svc.install()
+        except (OSError, svc.subprocess.CalledProcessError) as e:
+            err_console.print(f"[red]systemd refused[/] — {escape(str(e))}")
+            raise typer.Exit(1) from None
+        console.print(f"[green]✓[/] {p} — enabled and started")
+        console.print("  one more step, or it stops when you log out:  "
+                      "[bold]loginctl enable-linger[/]")
+    elif action == "uninstall":
+        console.print("[green]✓[/] removed" if svc.uninstall() else "[dim]not installed[/]")
+    else:
+        err_console.print("[red]show, install or uninstall[/]")
+        raise typer.Exit(2)
+
+
+def main() -> None:
+    try:
+        app()
+    except ConfigError as e:
+        err_console.print(f"[red]config problem:[/] {escape(str(e))}")
+        raise SystemExit(1) from None
+
+
 if __name__ == "__main__":
-    app()
+    main()

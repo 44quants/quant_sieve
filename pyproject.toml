@@ -1,6 +1,6 @@
 [project]
 name = "quantsieve"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Benchmark harness for small local LLMs — Ollama & OpenCode runners, YAML-defined tests, vanilla JS web UI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -14,11 +14,14 @@ dependencies = [
 ]
 
 [project.scripts]
-qsieve = "qsieve.cli:app"
+qsieve = "qsieve.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "qsieve/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["qsieve"]

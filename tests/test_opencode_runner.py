@@ -38,7 +38,8 @@ def test_agent_timeout_options(tmp_path, monkeypatch, override, expected):
     monkeypatch.setattr(runner, "materialize_workspace", lambda *_: tmp_path)
     spec = SimpleNamespace(workspace_dir=None)
     case = SimpleNamespace(workspace_files={}, timeout_s=override)
-    harness = SimpleNamespace(cfg=SimpleNamespace(ollama_url="local", opencode_timeout_s=900))
+    harness = SimpleNamespace(cfg=SimpleNamespace(ollama_url="local", opencode_timeout_s=900,
+                                                  allow_unsandboxed=False))
     runner.Runner._run_opencode(harness, spec, case, "task", "test",
                                 {"timeout_s": 31}, None, None)
     assert execute.call_args.kwargs["timeout_s"] == expected
@@ -82,12 +83,13 @@ def test_cli_keeps_model_tags_separate(monkeypatch, tmp_path):
     db = Mock()
     db.get_run.return_value = {"status": "completed"}
     db.models_with_results.return_value = []
+    db.get_cases.return_value = []
     harness = Mock()
     harness.order_by_ctx.return_value = [spec]
     monkeypatch.setattr(cli, "_ctx", lambda: (runner.Config(home=tmp_path), db, {}, [], None, harness))
     monkeypatch.setattr(cli, "match_tests", lambda *_: [spec])
     monkeypatch.setattr(cli, "hardware_string", lambda: "test")
-    monkeypatch.setattr(cli, "_cli_progress", lambda *_: None)
+    monkeypatch.setattr(cli, "_cli_progress", Mock())
     monkeypatch.setattr(cli, "RunLock", Mock())
     monkeypatch.setattr(cli, "resolve_model", lambda _, m, __: (m.replace("-256k", ""), m))
     result = CliRunner().invoke(cli.app, ["run", "-t", "suite", "-m", "a-256k", "-m", "b"])

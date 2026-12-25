@@ -6,19 +6,19 @@ same code path. Concurrency is limited to max_concurrent_runs (VRAM safety).
 
 from __future__ import annotations
 
-import json
 import queue
 import random
 import re
 import shutil
 import threading
+import time
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
 from ..config import Config
 from ..db import DB
 from ..spec import TestSpec, render_prompt, sample_params
+from . import sandbox
 from .aliases import resolve_model
 from .graders import GradeContext, grade
 from .ollama import ChatResult, OllamaClient, hardware_string
@@ -33,8 +33,10 @@ class EventBus:
         self._subs: list[queue.Queue] = []
         self._lock = threading.Lock()
 
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=2000)
+    def subscribe(self, q: Any = None) -> Any:
+        """A queue of events. Pass your own (anything with put_nowait) to be
+        called from the publishing thread instead."""
+        q = queue.Queue(maxsize=2000) if q is None else q
         with self._lock:
             self._subs.append(q)
         return q
@@ -203,10 +205,22 @@ class Runner:
 
     def abort(self, run_id: str) -> bool:
         flag = self._abort.get(run_id)
-        if flag:
-            flag.set()
-            return True
-        return False
+        if not flag:
+            return False
+        flag.set()
+        # A queued run would only notice once the runs ahead of it are done.
+        if self.db.abort_queued(run_id):
+            self.bus.publish({"type": "run_done", "run_id": run_id, "status": "aborted"})
+        return True
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """Stop every run of this process and wait for them to write that down."""
+        threads = list(self._threads.values())
+        for run_id in list(self._abort):
+            self.abort(run_id)
+        deadline = time.monotonic() + timeout
+        for th in threads:
+            th.join(max(0.0, deadline - time.monotonic()))
 
     def active(self, run_id: str) -> bool:
         th = self._threads.get(run_id)
@@ -223,10 +237,7 @@ class Runner:
                         {"run_id": run_id, "model": job.model,
                          "test_ids": job.test_ids, "via": "server"},
                         abort=abort_flag):
-                    self.db.set_run_status(run_id, "aborted", finished=True)
-                    self.bus.publish({"type": "run_done", "run_id": run_id,
-                                      "status": "aborted"})
-                    return
+                    return      # abort() has already written the status
                 self.execute(run_id, specs, job, abort_flag=abort_flag, lock=lock)
         finally:
             self._abort.pop(run_id, None)
@@ -252,6 +263,7 @@ class Runner:
             raise
         except Exception:
             self.db.set_run_status(run_id, "failed", finished=True)
+            self.db.abort_open_cases(run_id)
             self.bus.publish({"type": "run_done", "run_id": run_id, "status": "failed"})
             raise
         finally:
@@ -273,7 +285,8 @@ class Runner:
         job: RunJob,
         abort_flag: threading.Event | None = None,
     ) -> None:
-        self.db.set_run_status(run_id, "running", started=True)
+        if not self.db.start_run(run_id):
+            return              # aborted while it was queued
         self.bus.publish({"type": "run_start", "run_id": run_id, "model": job.model})
         self._ensure_exclusive(job.model)
         self._ctx_variants: set[str] = set()
@@ -353,6 +366,7 @@ class Runner:
                                 and case.grader.options.get("diagnose_timeout")):
                             ctx = GradeContext(workspace=workdir, test_dir=spec.base_dir,
                                                case_id=case.id, params=params,
+                                               allow_unsandboxed=self.cfg.allow_unsandboxed,
                                                timeout_s=self.cfg.default_timeout_s)
                             result = grade(case.grader, chat.text, ctx)
                             fields["grader_detail_json"] = {
@@ -370,6 +384,7 @@ class Runner:
                             test_dir=spec.base_dir,
                             case_id=case.id,
                             params=params,
+                            allow_unsandboxed=self.cfg.allow_unsandboxed,
                             timeout_s=self.cfg.default_timeout_s,
                         )
                         res = grade(case.grader, chat.text, ctx)
@@ -409,6 +424,8 @@ class Runner:
             if aborted:
                 break
 
+        if aborted:
+            self.db.abort_open_cases(run_id)
         self.db.set_run_status(run_id, "aborted" if aborted else "completed", finished=True)
         self.bus.publish({"type": "run_done", "run_id": run_id,
                           "status": "aborted" if aborted else "completed"})
@@ -426,6 +443,8 @@ class Runner:
             pass
 
     def _run_opencode(self, spec, case, prompt, model, opts, _delta, _abort):
+        if not sandbox.available() and not self.cfg.allow_unsandboxed:
+            return ChatResult(error=sandbox.MISSING), None, None
         try:
             workdir = materialize_workspace(spec.workspace_dir, case.workspace_files)
         except ValueError as e:

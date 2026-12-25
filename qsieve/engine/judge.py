@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from ..spec import TestSpec
 from .ollama import OllamaClient
 
 JUDGE_PROMPT = """\
@@ -74,6 +75,21 @@ def parse_verdict(text: str) -> JudgeVerdict:
     return JudgeVerdict(score=score, rationale=rationale, raw=text)
 
 
+def grading_context(tests: dict[str, TestSpec], case: dict[str, Any]) -> tuple[str, str, str]:
+    """(rubric, reference, test name) from the current spec: what a human
+    reviewer sees, including rubrics nested in a multi grader."""
+    t = tests.get(case["test_id"])
+    if not t:
+        return "", "", case["test_id"]
+    rubric = reference = ""
+    for c in t.cases:
+        if c.id == case["case_id"]:
+            for g in (c.grader, *c.grader.graders):
+                rubric = rubric or g.options.get("rubric", "")
+                reference = reference or g.options.get("reference", "")
+    return rubric, reference, t.name
+
+
 def judge_case(client: OllamaClient, model: str, case: dict[str, Any],
                rubric: str = "", reference: str = "", test_name: str = "",
                timeout_s: int = 300,
@@ -83,7 +99,10 @@ def judge_case(client: OllamaClient, model: str, case: dict[str, Any],
     chat = client.chat(
         model=model,
         messages=[{"role": "user", "content": prompt}],
-        options={"temperature": 0.0, "num_predict": 300},
+        # The default window is smaller than a long prompt plus answer, and
+        # ollama would silently cut off the instructions at the top.
+        options={"temperature": 0.0, "seed": 42, "num_predict": 400, "num_ctx": 16384},
+        think=False,      # a reasoning judge would spend num_predict on thoughts
         keep_alive="10m",
         timeout_s=timeout_s,
         abort=abort,

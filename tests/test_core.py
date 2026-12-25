@@ -1,0 +1,324 @@
+"""Regressions: each of these was wrong once."""
+import json
+import socket
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from qsieve import config, server
+from qsieve.config import Config, ConfigError
+from qsieve.db import DB
+from qsieve.engine import sandbox
+from qsieve.engine.graders import GradeContext, grade
+from qsieve.engine.judge import grading_context
+from qsieve.engine.ollama import OllamaClient
+from qsieve.engine.runner import RunJob, Runner
+from qsieve.engine.runlock import RunLock
+from qsieve.spec import GraderSpec, load_all, load_test_file
+
+
+# ------------------------------------------------------------ graders
+@pytest.mark.parametrize("answer,expected,ok", [
+    ("= 1,000", 1000, True), ("= 1,000", 1, True), ("1,234,567", 1234567, True),
+    ("12\u00a0500 zł", 12500, True), ("x = \u22125", -5, True), ("x = -5", 5, False),
+    ("3,14", 3.14, True), ("0,125", 0.125, True), ("0,125", 125, False),
+    ("2\n\n2", 2, True), ("1 000,50", 1000.5, True), ("42.", 42, True),
+    ("no idea", 1, False), ("17", 18, False),
+])
+def test_numeric_reads_numbers(answer, expected, ok):
+    r = grade(GraderSpec("numeric", {"expected": expected, "rel_tolerance": 0.0001}),
+              answer, GradeContext())
+    assert (r.score == 1.0) is ok
+
+
+needs_bwrap = pytest.mark.skipif(not sandbox.available(), reason="bubblewrap missing")
+
+
+@needs_bwrap
+def test_model_code_is_locked_in(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_API_KEY", "hunter2")
+    (tmp_path / "answer.txt").write_text("key")
+    script = """
+      ls ~/.config ~/.ssh ~/.bashrc >/dev/null 2>&1 || echo home-hidden
+      test -z "$MY_API_KEY" && echo no-secret
+      test "$(cat "$QSIEVE_TEST_DIR/answer.txt")" = key && echo test-dir-readable
+      touch "$QSIEVE_TEST_DIR/x" 2>/dev/null || echo test-dir-readonly
+      touch here && echo workspace-writable
+      (exec 3<>/dev/tcp/127.0.0.1/%d) 2>/dev/null || echo no-network
+      echo SCORE=0.5"""
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        r = grade(GraderSpec("verify_script", {"command": script % s.getsockname()[1]}),
+                  "hi", GradeContext(test_dir=tmp_path))
+    assert r.score == 0.5
+    assert r.detail["stdout"].split()[:-1] == [
+        "home-hidden", "no-secret", "test-dir-readable", "test-dir-readonly",
+        "workspace-writable", "no-network"]
+
+
+def test_no_sandbox_means_no_execution(monkeypatch, tmp_path):
+    monkeypatch.setattr(sandbox, "available", lambda: False)
+    g = GraderSpec("verify_script", {"command": "echo SCORE=1"})
+    r = grade(g, "", GradeContext())
+    assert r.score is None and r.needs_review and "bubblewrap" in r.detail["error"]
+    assert grade(g, "", GradeContext(allow_unsandboxed=True)).score == 1.0
+
+
+# ------------------------------------------------------------ ollama client
+@pytest.fixture
+def fake_ollama():
+    """Says whatever `script` yields; None hangs until the client hangs up."""
+    state = {"script": [], "hung_up": threading.Event()}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.end_headers()
+            try:
+                for item in state["script"]:
+                    if item is None:
+                        self.connection.settimeout(5)
+                        if self.connection.recv(1) == b"":
+                            state["hung_up"].set()
+                        return
+                    self.wfile.write(json.dumps(item).encode() + b"\n")
+                    self.wfile.flush()
+                    time.sleep(0.01)
+            except OSError:
+                state["hung_up"].set()
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    state["client"] = OllamaClient(f"http://127.0.0.1:{srv.server_port}")
+    yield state
+    srv.shutdown()
+
+
+def tok(t, **kw):
+    return {"message": {"content": t}, **kw}
+
+
+def test_time_limit_counts_the_whole_answer(fake_ollama):
+    fake_ollama["script"] = (tok("a") for _ in range(100_000))   # never silent
+    r = fake_ollama["client"].chat("m", [], timeout_s=1)
+    assert r.timed_out and r.text and 900 < r.duration_ms < 2000
+    assert fake_ollama["hung_up"].wait(3)       # or ollama keeps generating
+
+
+def test_abort_interrupts_a_silent_model(fake_ollama):
+    fake_ollama["script"] = [None]
+    t = time.monotonic()
+    r = fake_ollama["client"].chat("m", [], abort=lambda: time.monotonic() - t > 0.2)
+    assert r.error == "aborted" and time.monotonic() - t < 2
+    assert fake_ollama["hung_up"].wait(3)
+
+
+def test_errors_inside_the_stream_are_errors(fake_ollama):
+    fake_ollama["script"] = [tok("a"), {"error": "runner crashed"}]
+    assert "runner crashed" in fake_ollama["client"].chat("m", []).error
+    fake_ollama["script"] = [tok("a")]
+    assert "before the answer was complete" in fake_ollama["client"].chat("m", []).error
+    fake_ollama["script"] = [tok("a"), tok("b", done=True, done_reason="stop")]
+    r = fake_ollama["client"].chat("m", [])
+    assert (r.text, r.error, r.done_reason) == ("ab", None, "stop")
+
+
+# ------------------------------------------------------------ specs
+GOOD = "id: {id}\ncases:\n  - id: a\n    prompt: hi\n    grader: {{kind: exact, expected: hi}}\n"
+
+
+def test_one_bad_file_does_not_take_down_the_rest(tmp_path):
+    (tmp_path / "ok.yaml").write_text(GOOD.format(id="ok"))
+    (tmp_path / "bad.yaml").write_text(GOOD.format(id="bad") + "    weight: heavy\nversion: '1.x'\ntags: 5\n")
+    tests, errors = load_all([tmp_path])
+    assert set(tests) == {"ok", "bad"} and len(errors) == 3
+
+
+def test_workspace_yaml_is_not_a_test(tmp_path):
+    ws = tmp_path / "agentic" / "workspace"
+    ws.mkdir(parents=True)
+    (tmp_path / "agentic" / "test.yaml").write_text(GOOD.format(id="agentic"))
+    (ws / "docker-compose.yaml").write_text("services: {}")
+    (tmp_path / "agentic" / "fixture.yaml").write_text("a: 1")
+    tests, errors = load_all([tmp_path])
+    assert set(tests) == {"agentic"} and not errors
+
+
+def test_edits_show_up_despite_the_cache(tmp_path):
+    f = tmp_path / "t.yaml"
+    f.write_text(GOOD.format(id="one"))
+    assert set(load_all([tmp_path])[0]) == {"one"}
+    f.write_text(GOOD.format(id="other"))
+    assert set(load_all([tmp_path])[0]) == {"other"}
+
+
+def test_bad_pattern_is_reported(tmp_path):
+    f = tmp_path / "t.yaml"
+    f.write_text("id: t\ncases:\n  - id: a\n    prompt: hi\n    grader: {kind: regex, pattern: '(('}\n")
+    assert "not a valid regular expression" in load_test_file(f)[1][0]
+
+
+def test_judge_sees_rubrics_nested_in_multi(tmp_path):
+    (tmp_path / "t.yaml").write_text(
+        "id: t\nname: T\ncases:\n  - id: a\n    prompt: hi\n    grader:\n      kind: multi\n"
+        "      graders:\n        - {kind: contains, terms: [x]}\n        - {kind: manual, rubric: be kind}\n")
+    tests, _ = load_all([tmp_path])
+    assert grading_context(tests, {"test_id": "t", "case_id": "a"}) == ("be kind", "", "T")
+
+
+# ------------------------------------------------------------ config
+def test_broken_config_is_not_ignored(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    f = tmp_path / "quantsieve" / "config.toml"
+    f.parent.mkdir()
+    for text in ("home = [", 'port = "x"', "port = 0", 'allow_unsandboxed = "no"', "home = 3"):
+        f.write_text(text)
+        with pytest.raises(ConfigError):
+            config.load_config()
+    f.write_text('port = 9000\nopencode_timeout_s = 5\nhome = "~/q"')
+    monkeypatch.setenv("QSIEVE_PORT", "9001")
+    c = config.load_config()
+    assert (c.port, c.opencode_timeout_s, c.home) == (9001, 5, Path.home() / "q")
+
+
+# ------------------------------------------------------------ server
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "conf"))
+    monkeypatch.chdir(tmp_path)
+    cfg = Config(home=tmp_path / "home", ollama_url="http://127.0.0.1:1")
+    cfg.ensure_dirs()
+    c = TestClient(server.create_app(cfg), base_url="http://127.0.0.1")
+    c.cfg = cfg
+    c.headers["Authorization"] = "Bearer " + config.ensure_token(cfg.conf_dir)
+    return c
+
+
+def test_auth(app):
+    anon = TestClient(app.app, base_url="http://127.0.0.1", follow_redirects=False)
+    assert anon.get("/api/runs").status_code == 401
+    assert anon.get("/api/runs", headers={"Authorization": "Bearer ąę".encode()}).status_code == 401
+    assert anon.post("/api/login", json={"token": "ąę"}).status_code == 401
+    assert anon.get("/").headers["location"] == "/login"
+    assert app.get("/api/runs", headers={"Host": "evil.example"}).status_code == 403
+    assert app.post("/api/launch", json={}, headers={"Origin": "http://evil.example"}).status_code == 403
+    assert app.get("/").headers["x-frame-options"] == "DENY"
+    assert (app.cfg.conf_dir / "token").stat().st_mode & 0o777 == 0o600
+
+
+def test_pages_link_versioned_files(app):
+    import re
+    html = app.get("/login").text
+    links = re.findall(r'(?:src|href)="(/v-[^"]+)"', html + app.get("/").text)
+    assert any(x.endswith("app.js") for x in links)
+    anon = TestClient(app.app, base_url="http://127.0.0.1", follow_redirects=False)
+    for x in links:
+        r = anon.get(x)                       # the login page needs them too
+        assert r.status_code == 200 and "immutable" in r.headers["cache-control"]
+    assert anon.get("/v-00000000/api/runs").status_code in (307, 401, 404)
+
+
+def test_notes_for_models_with_a_slash(app):
+    url = "/api/models/SpeakLeash%2Fbielik:Q4/notes"
+    assert app.post(url, json={"note": "good Polish"}).status_code == 200
+    assert app.get(url).json()["notes"][0]["note"] == "good Polish"
+
+
+def test_editing_a_directory_test_keeps_its_folder(app):
+    d = app.cfg.user_tests_dir / "forge"
+    d.mkdir()
+    (d / "test.yaml").write_text(GOOD.format(id="forge"))
+    (d / "verify.sh").write_text("echo SCORE=1")
+    r = app.put("/api/tests/forge", json={"yaml": GOOD.format(id="forge") + "    weight: 2\n"})
+    assert r.json()["path"] == str(d / "test.yaml")
+    assert not (app.cfg.user_tests_dir / "forge.yaml").exists()
+    moved = Path(app.delete("/api/tests/forge").json()["moved_to"])
+    assert (moved / "verify.sh").exists() and not d.exists()
+    assert app.get("/api/tests/forge").status_code == 404
+
+
+def test_score_must_be_a_number(app):
+    r = app.post("/api/review", content='{"result_id": 1, "score": NaN}',
+                 headers={"Content-Type": "application/json"})
+    assert r.status_code in (400, 422)
+
+
+# ------------------------------------------------------------ runs
+def spec(tmp_path):
+    (tmp_path / "t.yaml").write_text(GOOD.format(id="t"))
+    return load_all([tmp_path])[0]
+
+
+def wait(cond, s=5):
+    end = time.monotonic() + s
+    while not cond() and time.monotonic() < end:
+        time.sleep(0.02)
+    assert cond()
+
+
+def test_aborting_a_queued_run_is_immediate(tmp_path):
+    cfg = Config(home=tmp_path, ollama_url="http://127.0.0.1:1")
+    db = DB(cfg.db_path)
+    runner = Runner(cfg, db, spec(tmp_path), server.EventBus())
+    gpu = RunLock(tmp_path / "run.lock")
+    gpu.acquire({"via": "test"})
+    a, b = (runner.launch(RunJob(["t"], "m", {})) for _ in range(2))
+    assert runner.abort(b)                 # behind a, which waits for the GPU
+    assert db.get_run(b)["status"] == "aborted"
+    assert db.get_cases(b)[0]["status"] == "aborted"
+    assert db.get_run(a)["status"] == "queued"
+    runner.shutdown()
+    assert db.get_run(a)["status"] == "aborted" and not runner.active(a)
+    gpu.release()
+
+
+def test_restart_keeps_the_run_of_a_live_cli(tmp_path):
+    cfg = Config(home=tmp_path, ollama_url="http://127.0.0.1:1")
+    db = DB(cfg.db_path)
+    live, dead = (db.create_run("m", ["t"], 1, 42, {}) for _ in range(2))
+    for r in (live, dead):
+        assert db.start_run(r)
+    gpu = RunLock(tmp_path / "run.lock")
+    gpu.acquire({"via": "cli"})
+    gpu.describe(run_id=live)
+    server.AppState(cfg)
+    assert db.get_run(live)["status"] == "running"
+    assert db.get_run(dead)["status"] == "aborted"
+    gpu.release()
+
+
+def test_one_daemon_per_database(tmp_path):
+    first = server.claim(tmp_path / "q.db")
+    assert first and server.claim(tmp_path / "q.db") is None
+    first.close()
+    assert server.claim(tmp_path / "q.db")
+
+
+def test_tab_inbox_joins_tokens():
+    import asyncio
+
+    async def go():
+        box = server._Inbox(asyncio.get_running_loop())
+        base = {"type": "delta", "run_id": "r", "test_id": "t", "case_id": "c"}
+        for ch in "abc":
+            box.put_nowait({**base, "delta": ch})
+        box.put_nowait({"type": "case_done", "run_id": "r"})
+        return await box.take()
+    evs = asyncio.run(go())
+    assert (evs[0]["delta"], evs[0]["n"], evs[1]["type"]) == ("abc", 3, "case_done") and len(evs) == 2
+
+
+def test_review_count_matches_the_queue(tmp_path):
+    db = DB(tmp_path / "q.db")
+    for i in range(3):
+        r = db.create_run("m", ["t"], 1, 42, {})
+        db.add_case(r, "t", "a")
+        db.update_case(r, "t", "a", status="needs_review")
+        db.set_run_status(r, "completed")
+    assert db.review_count() == len(db.review_queue())

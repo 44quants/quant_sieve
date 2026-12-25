@@ -9,10 +9,17 @@ Every endpoint needs the auth token (Bearer or qsieve_token cookie) except
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import fcntl
 import hmac
 import json
+import math
+import os
 import re
+import shutil
+import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -20,22 +27,22 @@ import httpx
 import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
-    FileResponse, JSONResponse, RedirectResponse, StreamingResponse)
-from fastapi.staticfiles import StaticFiles
+    JSONResponse, RedirectResponse, StreamingResponse)
 from pydantic import BaseModel
 
+from . import __version__
 from .config import Config, ensure_token, get_config
 from .db import DB
 from .engine.aliases import registry_name
 from .engine.ollama import OllamaClient
+from .engine.judge import grading_context, judge_case
 from .engine.runner import EventBus, RunJob, Runner
 from .engine.runlock import RunLock, RunLockError
 from .spec import (
-    SpecError, TestSpec, load_all, load_test_file,
+    TestSpec, load_all, load_test_file,
     matches_labels, parse_label_selector,
 )
-
-WEB_DIR = Path(__file__).resolve().parent / "web"
+from .webui import Assets, page
 
 
 # request models must live at module scope so FastAPI can resolve
@@ -85,6 +92,37 @@ class RelinkBody(BaseModel):
     new: str
 
 
+class _Inbox:
+    """One browser tab's events. Runs publish from their own threads; a tab
+    sleeps until something arrives, and a burst of tokens for one case is
+    joined into a single event."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop):
+        self._loop = loop
+        self._ready = asyncio.Event()
+        self._events: list[dict] = []
+        self._lock = threading.Lock()
+
+    def put_nowait(self, ev: dict) -> None:
+        with self._lock:
+            last = self._events[-1] if self._events else None
+            if (ev.get("type") == "delta" and last and last.get("type") == "delta"
+                    and all(last[k] == ev[k] for k in ("run_id", "test_id", "case_id"))):
+                self._events[-1] = {**last, "delta": last["delta"] + ev["delta"],
+                                    "n": last.get("n", 1) + 1}
+            else:
+                self._events.append(ev)
+        with contextlib.suppress(RuntimeError):      # the loop is already closed
+            self._loop.call_soon_threadsafe(self._ready.set)
+
+    async def take(self) -> list[dict]:
+        await self._ready.wait()
+        self._ready.clear()
+        with self._lock:
+            events, self._events = self._events, []
+        return events
+
+
 class AppState:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -105,12 +143,13 @@ class AppState:
         probe = RunLock(self.cfg.home / "run.lock")
         try:
             probe.acquire({"via": "sweep"})
-        except RunLockError:
-            return          # a live runner owns those rows
+        except RunLockError as e:
+            live = e.holder.get("run_id")
+            if live:        # that one is running; everything else is left over
+                self.db.mark_dead_runs_aborted(keep=live)
+            return
         try:
-            n = self.db.mark_dead_runs_aborted()
-            if n:
-                self.bus.publish({"type": "run_done", "swept": n})
+            self.db.mark_dead_runs_aborted()
         finally:
             probe.release()
 
@@ -167,8 +206,7 @@ def _pull_worker(state: "AppState", name: str) -> None:
                            "error": st["error"]})
 
 
-def _spec_summary(t: TestSpec) -> dict[str, Any]:
-    cfg = get_config()
+def _spec_summary(t: TestSpec, cfg: Config) -> dict[str, Any]:
     return {
         "id": t.id,
         "name": t.name,
@@ -201,8 +239,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             _token_cache.update(val=ensure_token(cfg.conf_dir), mtime=mtime)
         return _token_cache["val"]
 
-    app = FastAPI(title="QuantSieve", version="0.1.0")
+    app = FastAPI(title="QuantSieve", version=__version__)
     app.state.bus = state.bus
+    app.state.runner = state.runner
 
     # ------------------------------------------------------------ auth
     # Token auth + host/origin guards. Localhost-only doesn't stop drive-by
@@ -214,6 +253,20 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                   "/style.css", "/app.js", "/logo.svg",
                   "/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"}
     LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+    def _same(a: str, b: str) -> bool:
+        # as bytes: compare_digest raises on non-ASCII text
+        return hmac.compare_digest(a.encode("utf-8", "replace"), b.encode())
+
+    def _harden(r, path: str):
+        h = r.headers
+        h["X-Content-Type-Options"] = "nosniff"
+        h["X-Frame-Options"] = "DENY"            # no clickjacking a delete button
+        h["Referrer-Policy"] = "no-referrer"     # login links carry the token
+        h["Cache-Control"] = ("public, max-age=31536000, immutable"
+                              if path.startswith("/v-") and r.status_code == 200
+                              else "no-cache" if not path.startswith("/api/") else "no-store")
+        return r
 
     @app.middleware("http")
     async def auth(req: Request, call_next):
@@ -228,36 +281,37 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                       .rsplit(":", 1)[0].strip("[]"))
                 if oh not in LOCAL_HOSTS:
                     return JSONResponse({"detail": "forbidden origin"}, 403)
-        if path in OPEN_PATHS:
-            return await call_next(req)
+        if re.sub(r"^/v-[0-9a-f]{8}(?=/)", "", path) in OPEN_PATHS:
+            return _harden(await call_next(req), path)
         tok = ((req.headers.get("authorization") or "")
                .removeprefix("Bearer ").strip()
                or req.cookies.get("qsieve_token")
                or req.query_params.get("token"))
-        if not tok or not hmac.compare_digest(tok, current_token()):
+        if not tok or not _same(tok, current_token()):
             if path.startswith("/api/") or req.method != "GET":
                 return JSONResponse({"detail": "unauthorized — run "
                                             "`qsieve token` for the API token"}, 401)
             # keep ?token= through the redirect — login.html trades it
             return RedirectResponse(
                 "/login" + (f"?{req.url.query}" if req.url.query else ""))
-        return await call_next(req)
+        return _harden(await call_next(req), path)
 
     @app.get("/api/health")
     def health():
-        return {"ok": True, "version": "0.1.0"}
+        return {"ok": True, "version": __version__}
 
     @app.post("/api/login")
     def login(body: LoginBody):
-        if not hmac.compare_digest(body.token.strip(), current_token()):
+        if not _same(body.token.strip(), current_token()):
             return JSONResponse({"ok": False}, 401)
         r = JSONResponse({"ok": True})
-        r.set_cookie("qsieve_token", current_token(), httponly=True, samesite="strict")
+        r.set_cookie("qsieve_token", current_token(), httponly=True,
+                     samesite="strict", max_age=365 * 86400)
         return r
 
     @app.get("/login", include_in_schema=False)
     def login_page():
-        return FileResponse(WEB_DIR / "login.html")
+        return page("login.html")
 
     _MAX_YAML = 512 * 1024  # test specs are small; refuse blobs (yaml-parse memory bomb guard)
     _MODEL_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$")
@@ -276,7 +330,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return {
             "ollama_url": cfg.ollama_url,
             "home": str(cfg.home),
-            "version": "0.1.0",
+            "version": __version__,
             "test_errors": state.test_errors,
         }
 
@@ -349,7 +403,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.get("/api/tests")
     def list_tests(labels: str | None = None, q: str | None = None):
         state.reload_tests()
-        return {"tests": [_spec_summary(t) for t in state.tests.values()
+        return {"tests": [_spec_summary(t, cfg) for t in state.tests.values()
                           if _match(t, labels, q)],
                 "errors": state.test_errors}
 
@@ -391,16 +445,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "weight": c.weight,
                 "timeout_s": c.timeout_s,
             })
-        return {"summary": _spec_summary(t), "cases": cases,
+        return {"summary": _spec_summary(t, cfg), "cases": cases,
                 "defaults": t.defaults, "weight": t.weight,
                 "yaml": t.path.read_text(encoding="utf-8")}
 
     @app.post("/api/tests/validate")
     def validate_test(body: ValidateBody):
-        import tempfile
-
         _check_yaml_size(body.yaml)
-
         with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8") as f:
             f.write(body.yaml)
             tmp = Path(f.name)
@@ -419,8 +470,6 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def parse_test(body: ValidateBody):
         """Validate YAML AND return the normalized spec + raw doc so the
         wizard can hydrate its form fields from agent-produced YAML."""
-        import tempfile
-
         _check_yaml_size(body.yaml)
         try:
             doc = yaml.safe_load(body.yaml)
@@ -460,6 +509,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "cases": cases,
         }}
 
+    def _save_yaml(dest: Path, text: str) -> list[str]:
+        """Write in one step, so a crash or a full disk can't leave half a test."""
+        tmp = dest.with_name(f".{dest.name}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, dest)
+        return load_test_file(dest)[1]
+
     @app.post("/api/tests")
     def create_test(body: CreateTestBody):
         _check_yaml_size(body.yaml)
@@ -475,8 +531,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         dest = cfg.user_tests_dir / f"{tid}.yaml"
         if dest.exists():
             raise HTTPException(409, f"test '{tid}' already exists at {dest}")
-        dest.write_text(body.yaml, encoding="utf-8")
-        spec, errors = load_test_file(dest)
+        errors = _save_yaml(dest, body.yaml)
         state.reload_tests()
         return {"ok": not errors, "errors": errors, "path": str(dest)}
 
@@ -500,13 +555,15 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         new_id = str(doc["id"])
         if not re.match(r"^[a-z0-9][a-z0-9\-_.]{0,63}$", new_id):
             raise HTTPException(400, f"invalid test id '{new_id}'")
-        dest = cfg.user_tests_dir / f"{new_id}.yaml"
-        if new_id != test_id and dest.exists():
+        # A directory test keeps its folder, where its workspace and verify
+        # script are; only a single-file test is named after its id.
+        renames = new_id != test_id and t.path.name != "test.yaml"
+        dest = cfg.user_tests_dir / f"{new_id}.yaml" if renames else t.path
+        if new_id != test_id and (new_id in state.tests or (renames and dest.exists())):
             raise HTTPException(409, f"test '{new_id}' already exists")
-        dest.write_text(body.yaml, encoding="utf-8")
-        if new_id != test_id:
+        errors = _save_yaml(dest, body.yaml)
+        if renames:
             t.path.unlink(missing_ok=True)
-        spec, errors = load_test_file(dest)
         state.reload_tests()
         return {"ok": not errors, "errors": errors, "path": str(dest), "id": new_id}
 
@@ -518,9 +575,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(404, "not found")
         if cfg.user_tests_dir not in t.path.parents and t.path.parent != cfg.user_tests_dir:
             raise HTTPException(403, "only user tests can be deleted via UI")
-        t.path.unlink()
+        # Moved, not erased: a directory test holds scripts someone wrote.
+        what = t.path.parent if (t.path.name == "test.yaml"
+                                 and t.path.parent != cfg.user_tests_dir) else t.path
+        trash = cfg.home / "trash" / f"{time.strftime('%Y%m%d-%H%M%S')}-{what.name}"
+        trash.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(what, trash)
         state.reload_tests()
-        return {"ok": True}
+        return {"ok": True, "moved_to": str(trash)}
 
     # ------------------------------------------------------------ models
 
@@ -534,7 +596,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         deleting one frees disk only when it's the last entry using them.
         Cached by the model-name set — one /api/show per model otherwise,
         which is the slowest nav fetch while ollama is benchmarking."""
-        key = frozenset(m.get("name") for m in models)
+        key = frozenset((m.get("name"), m.get("digest")) for m in models)
         if _blobs_cache["key"] == key:
             return _blobs_cache["val"]
         out = {}
@@ -628,11 +690,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ---- model notes: free remarks + the gathered human-review feed
 
-    @app.get("/api/models/{name}/notes")
+    @app.get("/api/models/{name:path}/notes")
     def model_notes(name: str):
         return {"notes": state.db.model_notes(registry_name(name))}
 
-    @app.post("/api/models/{name}/notes")
+    @app.post("/api/models/{name:path}/notes")
     def add_model_note(name: str, body: NoteBody):
         note = body.note.strip()
         if not note:
@@ -654,7 +716,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                           headers={"User-Agent": "Mozilla/5.0"})
         except httpx.HTTPError as e:
             raise HTTPException(502, f"registry unreachable: {e}")
-        r.raise_for_status()
+        if r.status_code != 200:
+            raise HTTPException(502, f"ollama.com answered {r.status_code}")
         out = []
         for li in re.findall(r'<li[^>]*>(.*?)</li>', r.text, re.S):
             a = re.search(r'<a href="/([^"]+)" class="group grid', li)
@@ -703,7 +766,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(502, f"registry unreachable: {e}")
         if r.status_code == 404:
             raise HTTPException(404, f"'{name}' not found in the ollama registry")
-        r.raise_for_status()
+        if r.status_code != 200:
+            raise HTTPException(502, f"ollama.com answered {r.status_code}")
         html = r.text
         rows: dict[str, dict] = {}
         for m in re.finditer(rf'/{re.escape(path)}:{_TAG_LINK}', html, re.I):
@@ -767,6 +831,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         # weight blobs — ollama only prunes unreferenced blobs, so deleting
         # one entry of a variant family frees ~0 disk.
         shared = _shared_with(_model_blobs(models)).get(name, [])
+        canon = registry_name(name)
+        # Another tag of the same model may live on; its history stays then.
+        lives_on = any(registry_name(m.get("name") or "") == canon
+                       and m.get("name") != name for m in models)
         try:
             r = httpx.request("DELETE", state.cfg.ollama_url + "/api/delete",
                               json={"name": name}, timeout=30)
@@ -775,14 +843,20 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         if r.status_code == 404:
             # Not in ollama — but if it has results (renamed/deleted upstream),
             # the Delete action still means "hide this name's history".
+            if any(m.get("name") != name and registry_name(m.get("name") or "") == name
+                   for m in models):
+                raise HTTPException(409, f"'{name}' stands for several tags; delete those")
             if any(r_["model"] == name for r_ in state.db.models_with_results()):
                 state.db.archive_model(name)
                 return {"ok": True, "shared_with": [], "archived_only": True}
             raise HTTPException(404, f"model '{name}' not found")
         if r.status_code >= 400:
             raise HTTPException(r.status_code, f"ollama delete failed: {r.text[:200]}")
-        state.db.archive_model(name)  # benchmark data hidden, not deleted
-        return {"ok": True, "shared_with": shared}
+        if not lives_on:     # benchmark data hidden, not deleted
+            for r_ in state.db.models_with_results():
+                if registry_name(r_["model"]) == canon:
+                    state.db.archive_model(r_["model"])
+        return {"ok": True, "shared_with": shared, "archived": not lives_on}
 
     @app.post("/api/models/relink")
     def relink_model(body: RelinkBody):
@@ -900,37 +974,27 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ review
 
-    def _grading_ctx(it: dict) -> tuple[str, str, str]:
-        """rubric, reference, test_name for a case-results row — pulled from the
-        current test spec so the judge sees what the human reviewer sees."""
-        t = state.tests.get(it["test_id"])
-        if not t:
-            return "", "", it["test_id"]
-        for c in t.cases:
-            if c.id == it["case_id"]:
-                rubric = c.grader.options.get("rubric", "")
-                reference = c.grader.options.get("reference", "")
-                for g in c.grader.graders:
-                    rubric = rubric or g.options.get("rubric", "")
-                    reference = reference or g.options.get("reference", "")
-                return rubric, reference, t.name
-        return "", "", t.name
-
     @app.get("/api/review")
     def review_queue():
         items = state.db.review_queue()
         # attach rubric/reference from the current test spec if present
         state.reload_tests()
         for it in items:
-            rubric, reference, _ = _grading_ctx(it)
+            rubric, reference, _ = grading_context(state.tests, it)
             detail = json.loads(it.get("grader_detail_json") or "{}")
             detail["rubric"] = detail.get("rubric") or rubric
             detail["reference"] = detail.get("reference") or reference
             it["grader_detail_json"] = json.dumps(detail)
         return {"items": items}
 
+    @app.get("/api/review/count")
+    def review_count():
+        return {"n": state.db.review_count()}
+
     @app.post("/api/review")
     def submit_review(body: ReviewBody):
+        if not math.isfinite(body.score):
+            raise HTTPException(400, "score must be a number from 0 to 100")
         if not state.db.get_case(body.result_id):
             raise HTTPException(404, "case result not found")
         state.db.set_human_score(body.result_id, body.score, body.note)
@@ -939,7 +1003,6 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     # ---- LLM-as-judge: a strong model resolves needs_review cases
 
     def _judge_worker(job: dict, cases: list[dict], abort_ev: threading.Event) -> None:
-        from .engine.judge import judge_case
         lock = RunLock(state.cfg.home / "run.lock")
         # judging is GPU work — queue behind / hold the same lock as runs
         got = lock.acquire_blocking({"via": "judge", "model": job["model"]},
@@ -952,7 +1015,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 if abort_ev.is_set():
                     job["aborted"] = True
                     break
-                rubric, reference, tname = _grading_ctx(it)
+                rubric, reference, tname = grading_context(state.tests, it)
                 v = judge_case(state.ollama, job["model"], it,
                                rubric=rubric, reference=reference,
                                test_name=tname, abort=abort_ev.is_set)
@@ -970,6 +1033,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 state.bus.publish({"type": "judge_progress", **{
                     "done": job["done"], "total": job["total"]}})
         finally:
+            state.ollama.unload(job["model"])    # leave the GPU as we found it
             lock.release()
             job["running"] = False
             state.judge_abort = None
@@ -1098,49 +1162,85 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/events")
     async def events():
-        q = state.bus.subscribe()
+        inbox = _Inbox(asyncio.get_running_loop())
+        state.bus.subscribe(inbox)
 
         async def gen():
             try:
                 yield "retry: 2000\n\n"
                 while True:
                     try:
-                        ev = await asyncio.wait_for(asyncio.to_thread(q.get, True, 0.5), timeout=30)
+                        batch = await asyncio.wait_for(inbox.take(), timeout=20)
+                    except asyncio.TimeoutError:
+                        yield ": still here\n\n"
+                        continue
+                    for ev in batch:
                         if ev is EventBus.SHUTDOWN:
-                            break
+                            return
                         yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
-                    except (asyncio.TimeoutError, Exception):
-                        yield ": hb\n\n"
+                    await asyncio.sleep(0.05)     # let tokens gather: 20 frames/s is plenty
             finally:
-                state.bus.unsubscribe(q)
+                state.bus.unsubscribe(inbox)
 
-        return StreamingResponse(gen(), media_type="text/event-stream")
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no"})
 
     # ------------------------------------------------------------ static UI
 
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(WEB_DIR / "index.html")
+        return page("index.html")
 
-    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    app.mount("/", Assets(), name="web")
     return app
 
 
+def claim(db_path: Path):
+    """One daemon per database. A second one would take the first one's queued
+    runs for leftovers of a crash and mark them aborted. Returns the open lock
+    (keep it; the kernel frees it when the process dies) or None if taken."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(db_path.with_name("daemon.lock"), "a+")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    f.seek(0)
+    f.truncate()
+    f.write(f"{os.getpid()}\n")
+    f.flush()
+    return f
+
+
 def serve(port: int | None = None, host: str = "127.0.0.1") -> None:
+    import socket
+
     import uvicorn
 
     cfg = get_config()
+    port = port or cfg.port
+    with socket.socket() as probe:
+        probe.settimeout(0.5)
+        if probe.connect_ex((host, port)) == 0:
+            raise SystemExit(f"Port {port} is already in use. Is QuantSieve running? "
+                             f"Open http://{host}:{port} or pick another: qsieve serve -p 8398")
+    lock = claim(cfg.db_path)
+    if lock is None:
+        raise SystemExit(f"Another QuantSieve daemon is already using {cfg.db_path}.")
     app = create_app(cfg)
     tok = ensure_token(cfg.conf_dir)
-    print(f"QuantSieve → http://{host}:{port or cfg.port}", flush=True)
-    print(f"login → http://{host}:{port or cfg.port}/?token={tok}", flush=True)
+    print(f"QuantSieve → http://{host}:{port}", flush=True)
+    print(f"login → http://{host}:{port}/?token={tok}", flush=True)
+
     # open SSE connections hold the shutdown otherwise → zombie daemon;
     # closing the bus lets their tasks end before the graceful timeout
     class _Server(uvicorn.Server):
         async def shutdown(self, sockets=None) -> None:
+            await asyncio.to_thread(app.state.runner.shutdown)
             app.state.bus.close()
             await super().shutdown(sockets)
 
-    _Server(uvicorn.Config(app, host=host, port=port or cfg.port,
-                           log_level="warning",
+    _Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                            timeout_graceful_shutdown=3)).run()
+    lock.close()

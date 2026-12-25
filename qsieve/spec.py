@@ -182,6 +182,11 @@ def _check_grader_opts(kind: str, opts: dict[str, Any],
             _err(errors, where, "verify_script grader requires 'script' or 'command'")
         if not isinstance(opts.get("diagnose_timeout", False), bool):
             _err(errors, where, "diagnose_timeout must be a boolean")
+    if kind in ("regex", "last_line") and "pattern" in opts:
+        try:
+            re.compile(str(opts["pattern"]))
+        except re.error as e:
+            _err(errors, where, f"'pattern' is not a valid regular expression: {e}")
 
 
 def _parse_grader(raw: Any, errors: list[str], where: str) -> GraderSpec | None:
@@ -296,7 +301,23 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
         raw_defaults = {}
     defaults.update(raw_defaults)
 
-    base_dir = path.parent if path.name == "test.yaml" else path.parent
+    base_dir = path.parent
+
+    def num(raw: Any, default: Any, kind: type, where: str) -> Any:
+        """A bad number is an error in this file, not a crash of every page."""
+        if raw is None:
+            return default
+        try:
+            if isinstance(raw, bool):
+                raise ValueError
+            return kind(raw)
+        except (TypeError, ValueError):
+            _err(errors, where, f"expected a number, got {raw!r}")
+            return default
+
+    for key, kind in (("temperature", float), ("seed", int), ("num_ctx", int),
+                      ("timeout_s", int)):
+        defaults[key] = num(defaults.get(key), DEFAULTS[key], kind, f"defaults.{key}")
     cases: list[CaseSpec] = []
     raw_cases = doc.get("cases")
     if not isinstance(raw_cases, list) or not raw_cases:
@@ -352,24 +373,32 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
                 system=rc.get("system"),
                 params=params,
                 grader=grader,
-                weight=float(rc.get("weight", 1.0)),
-                timeout_s=int(rc["timeout_s"]) if "timeout_s" in rc else None,
+                weight=num(rc.get("weight"), 1.0, float, f"{where}.weight"),
+                timeout_s=num(rc.get("timeout_s"), None, int, f"{where}.timeout_s"),
                 workspace_files=ws_files,
             )
         )
 
+    raw_tags = doc.get("tags") or []
+    if not isinstance(raw_tags, list):
+        _err(errors, "tags", "must be a list")
+        raw_tags = []
+    scoring = doc.get("scoring") or {}
+    if not isinstance(scoring, dict):
+        _err(errors, "scoring", "must be a mapping")
+        scoring = {}
     spec = TestSpec(
         id=str(tid),
         name=str(doc.get("name") or tid),
         description=str(doc.get("description") or ""),
-        version=int(doc.get("version") or 1),
+        version=num(doc.get("version"), 1, int, "version"),
         category=str(doc.get("category") or "general"),
-        tags=[str(t) for t in (doc.get("tags") or [])],
+        tags=[str(t) for t in raw_tags],
         labels=_parse_labels(doc.get("labels"), errors),
         runner=runner,
         defaults=defaults,
         cases=cases,
-        weight=float((doc.get("scoring") or {}).get("weight", 1.0)),
+        weight=num(scoring.get("weight"), 1.0, float, "scoring.weight"),
         path=path.resolve(),
         base_dir=path.parent.resolve(),
     )
@@ -384,8 +413,36 @@ def discover_test_files(dirs: list[Path]) -> list[Path]:
         for p in sorted(d.rglob("*.yaml")) + sorted(d.rglob("*.yml")):
             if p.name.startswith("_"):
                 continue
+            # a directory test owns its folder: YAML in its workspace is
+            # material for the agent, not another test
+            if any((a / "test.yaml").is_file() for a in p.parents
+                   if a != p.parent and a.is_relative_to(d) and a != d):
+                continue
+            if p.name != "test.yaml" and p.parent != d and (p.parent / "test.yaml").is_file():
+                continue
             files.append(p)
     return files
+
+
+_cache: dict[Path, tuple[tuple, tuple[TestSpec | None, list[str]]]] = {}
+
+
+def _load_cached(path: Path) -> tuple[TestSpec | None, list[str]]:
+    """load_test_file, but parse again only when the file has changed: every
+    page load lists all tests, and YAML parsing is the slow part."""
+    try:
+        st = path.stat()
+    except OSError as e:
+        return None, [f"{path.name}: {e.strerror}"]
+    key = (st.st_mtime_ns, st.st_size, st.st_ino)
+    hit = _cache.get(path)
+    if hit and hit[0] == key:
+        return hit[1]
+    result = load_test_file(path)
+    # A prompt_file can change without its YAML changing, so don't keep those.
+    if "prompt_file" not in path.read_text(encoding="utf-8", errors="replace"):
+        _cache[path] = (key, result)
+    return result
 
 
 def load_all(dirs: list[Path]) -> tuple[dict[str, TestSpec], list[str]]:
@@ -393,7 +450,7 @@ def load_all(dirs: list[Path]) -> tuple[dict[str, TestSpec], list[str]]:
     tests: dict[str, TestSpec] = {}
     errors: list[str] = []
     for path in discover_test_files(dirs):
-        spec, errs = load_test_file(path)
+        spec, errs = _load_cached(path)
         errors.extend(errs)
         if spec is None:
             continue

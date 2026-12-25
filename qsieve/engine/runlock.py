@@ -30,6 +30,7 @@ class RunLock:
     def __init__(self, path: Path):
         self.path = path
         self._fd: int | None = None
+        self._info: dict = {}
 
     def acquire(self, info: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,11 +44,18 @@ class RunLock:
         info = {"pid": os.getpid(),
                 "since": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 **info}
-        os.ftruncate(fd, 0)
-        os.write(fd, json.dumps(info).encode())
         self._fd = fd
+        self._info = {}
+        self.describe(**info)
 
-    def acquire_blocking(self, info: dict, poll_s: float = 2.0,
+    def describe(self, **more) -> None:
+        """Add to what other processes read about us, the holder."""
+        assert self._fd is not None
+        self._info.update(more)
+        os.ftruncate(self._fd, 0)
+        os.pwrite(self._fd, json.dumps(self._info).encode(), 0)
+
+    def acquire_blocking(self, info: dict, poll_s: float = 1.0,
                          abort=None) -> bool:
         """Wait until the lock is free, then take it. Used by queued run
         threads — they park here until the active run releases the GPU.
@@ -60,7 +68,10 @@ class RunLock:
                 self.acquire(info)
                 return True
             except RunLockError:
-                time.sleep(poll_s)
+                if abort is not None:
+                    abort.wait(poll_s)
+                else:
+                    time.sleep(poll_s)
 
     def holder(self, fd: int | None = None) -> dict:
         fd = self._fd if fd is None else fd

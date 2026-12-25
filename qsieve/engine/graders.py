@@ -11,19 +11,21 @@ primary grader for OpenCode agentic tests (pytest exits 0, output matches...).
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from ..spec import GraderSpec, safe_eval_expr
+from . import sandbox
 
-# numbers: integers/decimals, optional thousand separators ("1 000", "1,000").
+# numbers: integers/decimals, optional thousand separators ("1 000", "1,000",
+# and the no-break spaces Polish typography uses).
 # `\s` must NOT appear inside — it would merge "2\n\n2" into one bad token.
-_NUM_RE = re.compile(r"-?\d{1,3}(?:[ ,]\d{3})+(?:[.,]\d+)?|-?\d+(?:[.,]\d+)?")
+_NUM_RE = re.compile(
+    r"[-\u2212]?\d{1,3}(?:[ \u00a0\u202f,]\d{3})+(?!\d)(?:[.,]\d+)?|[-\u2212]?\d+(?:[.,]\d+)?")
 _JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
 _JSON_ARR_RE = re.compile(r"\[.*\]", re.DOTALL)
 
@@ -34,6 +36,7 @@ class GradeContext:
     test_dir: Path | None = None           # for resolving script paths
     case_id: str = ""
     timeout_s: int = 120
+    allow_unsandboxed: bool = False
     params: dict[str, Any] = field(default_factory=dict)
 
 
@@ -72,15 +75,31 @@ def _norm(s: str, ignore_case: bool, strip: bool, norm_ws: bool) -> str:
     return s
 
 
-def _extract_numbers(text: str) -> list[float]:
+def _readings(token: str) -> list[float]:
+    """What a number token can mean, likeliest first. "1,234" is 1.234 to a
+    Pole and 1234 to an American; the prompt's language does not say which, so
+    the grader accepts either."""
+    t = re.sub(r"[ \u00a0\u202f]", "", token).replace("\u2212", "-")
+    if "," not in t:
+        forms = [t]
+    elif t.count(",") > 1 or "." in t:
+        forms = [t.replace(",", "")]           # only thousands can repeat
+    elif re.fullmatch(r"-?[1-9]\d{0,2},\d{3}", t):
+        forms = [t.replace(",", "."), t.replace(",", "")]
+    else:
+        forms = [t.replace(",", ".")]
     out = []
-    for m in _NUM_RE.finditer(text):
-        raw = m.group(0).replace(" ", "").replace(",", ".")
+    for f in forms:
         try:
-            out.append(float(raw))
+            out.append(float(f))
         except ValueError:
             pass
     return out
+
+
+def _extract_numbers(text: str) -> list[list[float]]:
+    """Every number in the text, each as its possible readings."""
+    return [r for m in _NUM_RE.finditer(text) if (r := _readings(m.group(0)))]
 
 
 def _extract_json(text: str) -> Any | None:
@@ -213,18 +232,22 @@ def _g_numeric(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
     nums = _extract_numbers(text)
     if not nums:
         return GradeResult(score=0.0, detail={"expected": expected, "found": None})
-    got = nums[-1]  # last number in the response is the answer
+    readings = nums[-1]  # last number in the response is the answer
     abs_tol = o.get("abs_tolerance")
     rel_tol = float(o.get("rel_tolerance", 0.01))
     tol = abs_tol if abs_tol is not None else abs(expected) * rel_tol
+    got = min(readings, key=lambda v: abs(v - expected))
     ok = abs(got - expected) <= max(float(tol), 1e-9)
     return GradeResult(score=1.0 if ok else 0.0, detail={"expected": expected, "found": got, "tolerance": tol})
 
 
 def _g_verify_script(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult:
     o = g.options
-    workdir = ctx.workspace or tempfile.mkdtemp(prefix="qsieve-verify-")
-    env = dict(os.environ)
+    if ctx.workspace is None:
+        with tempfile.TemporaryDirectory(prefix="qsieve-verify-") as tmp:
+            return _g_verify_script(g, response, replace(ctx, workspace=Path(tmp).resolve()))
+    workdir = ctx.workspace
+    env = sandbox.clean_env()
     env["QSIEVE_WORKSPACE"] = str(workdir)
     env["QSIEVE_CASE_ID"] = ctx.case_id
     env["QSIEVE_PARAMS_JSON"] = json.dumps(ctx.params)
@@ -246,9 +269,17 @@ def _g_verify_script(g: GraderSpec, response: str, ctx: GradeContext) -> GradeRe
     else:
         return GradeResult(score=None, needs_review=True, detail={"error": "verify_script needs 'script' or 'command'"})
 
+    # The script runs what the model wrote, so it gets the agent's sandbox too,
+    # minus the network.
+    if sandbox.available():
+        cmd = sandbox.wrap(cmd, workdir, network=False,
+                           readable=[ctx.test_dir] if ctx.test_dir else [])
+    elif not ctx.allow_unsandboxed:
+        return GradeResult(score=None, needs_review=True, detail={"error": sandbox.MISSING})
     try:
         proc = subprocess.run(
             cmd, cwd=workdir, env=env, capture_output=True, text=True,
+            errors="replace", stdin=subprocess.DEVNULL,
             timeout=int(o.get("timeout_s", ctx.timeout_s)),
         )
     except subprocess.TimeoutExpired:

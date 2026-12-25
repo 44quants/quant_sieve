@@ -92,6 +92,10 @@ class DB:
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        # the daemon and the CLI write at the same time
+        self._conn.execute("PRAGMA busy_timeout = 10000")
+        self._conn.execute("PRAGMA journal_mode = WAL")
+        self._conn.execute("PRAGMA synchronous = NORMAL")
         self._lock = threading.Lock()
         with self._lock:
             self._conn.executescript(SCHEMA)
@@ -163,6 +167,19 @@ class DB:
         args.append(run_id)
         self._x(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", tuple(args))
 
+    def start_run(self, run_id: str) -> bool:
+        """queued -> running. False when the run was aborted in the meantime."""
+        return bool(self._x("UPDATE runs SET status = 'running', started_at = ? "
+                            "WHERE id = ? AND status = 'queued'", (_now(), run_id)))
+
+    def abort_queued(self, run_id: str) -> bool:
+        """queued -> aborted. False when the run has already started."""
+        n = self._x("UPDATE runs SET status = 'aborted', finished_at = ? "
+                    "WHERE id = ? AND status = 'queued'", (_now(), run_id))
+        if n:
+            self.abort_open_cases(run_id)
+        return bool(n)
+
     def bump_done(self, run_id: str) -> None:
         self._x("UPDATE runs SET n_done = n_done + 1 WHERE id = ?", (run_id,))
 
@@ -172,16 +189,16 @@ class DB:
             "ORDER BY created_at LIMIT 1", (exclude_run_id,))
         return row["model"] if row else None
 
-    def mark_dead_runs_aborted(self) -> int:
+    def mark_dead_runs_aborted(self, keep: str = "") -> int:
         """Crash recovery — runs left in queued/running state when their
         process died (SIGKILL, power loss). Only call when you know no live
         runner exists (e.g. the run lock was just probe-acquired)."""
         n = self._x(
             "UPDATE runs SET status = 'aborted', finished_at = ? "
-            "WHERE status IN ('queued','running')", (_now(),))
+            "WHERE status IN ('queued','running') AND id != ?", (_now(), keep))
         if n:
             self._x("UPDATE case_results SET status = 'aborted' "
-                    "WHERE status IN ('pending','running')")
+                    "WHERE status IN ('pending','running') AND run_id != ?", (keep,))
         return n
 
     def abort_open_cases(self, run_id: str) -> None:
@@ -275,28 +292,32 @@ class DB:
         row = self._one("SELECT * FROM case_results WHERE id = ?", (result_id,))
         return dict(row) if row else None
 
-    def review_queue(self, limit: int = 200) -> list[dict]:
-        # Latest run per (model, test) wins — a re-run supersedes pending cases
-        # from older passes, so reviewers never see stale data. Running runs
-        # count too: their needs_review cases appear live and hide the old
-        # pass immediately; queued/failed/aborted runs don't supersede.
-        rows = self._q(
-            """WITH latest AS (
+    _REVIEW = """WITH latest AS (
                    SELECT c.test_id, r.model, MAX(r.created_at) AS latest_ts
                    FROM case_results c JOIN runs r ON r.id = c.run_id
                    WHERE r.status IN ('completed', 'running')
                    GROUP BY c.test_id, r.model
                )
-               SELECT c.*, r.model FROM case_results c
+               SELECT {cols} FROM case_results c
                JOIN runs r ON r.id = c.run_id
                JOIN latest l ON l.test_id = c.test_id AND l.model = r.model
                             AND l.latest_ts = r.created_at
                WHERE c.status = 'needs_review'
                  AND r.model NOT IN (SELECT model FROM model_archive)
-               ORDER BY c.run_id DESC, c.id LIMIT ?""",
-            (limit,),
-        )
+               {tail}"""
+
+    def review_queue(self, limit: int = 1000) -> list[dict]:
+        # Latest run per (model, test) wins — a re-run supersedes pending cases
+        # from older passes, so reviewers never see stale data. Running runs
+        # count too: their needs_review cases appear live and hide the old
+        # pass immediately; queued/failed/aborted runs don't supersede.
+        rows = self._q(self._REVIEW.format(
+            cols="c.*, r.model", tail="ORDER BY c.run_id DESC, c.id LIMIT ?"), (limit,))
         return [dict(r) for r in rows]
+
+    def review_count(self) -> int:
+        """How many cases review_queue() would hold, without loading them."""
+        return self._one(self._REVIEW.format(cols="COUNT(*) AS n", tail=""))["n"]
 
     def set_human_score(self, result_id: int, score: float, note: str | None = None) -> None:
         self._x(
@@ -328,11 +349,13 @@ class DB:
     # ------------------------------------------------------------ model notes
 
     def add_model_note(self, model: str, note: str, run_id: str | None = None) -> int:
-        self._x(
-            "INSERT INTO model_notes (model, run_id, note, created_at) VALUES (?,?,?,?)",
-            (model, run_id, note.strip(), _now()),
-        )
-        return self._one("SELECT last_insert_rowid() AS id")["id"]
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO model_notes (model, run_id, note, created_at) VALUES (?,?,?,?)",
+                (model, run_id, note.strip(), _now()),
+            )
+            self._conn.commit()
+            return cur.lastrowid
 
     def model_notes(self, model: str) -> list[dict]:
         """The model's human-written log: free notes + every human/judge

@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 import httpx
 
+from . import sandbox
 from .ollama import ChatResult
 
 
@@ -59,32 +60,8 @@ def _write_opencode_config(workdir: Path, model: str, ollama_url: str) -> None:
 
 
 def _sandbox_cmd(cmd: list[str], workdir: Path) -> list[str]:
-    """Wrap the agent process in bubblewrap when available: read-only host
-    filesystem, fresh /tmp and $HOME, only the workspace writable. Network
-    stays — opencode still needs the local ollama API."""
-    bwrap = shutil.which("bwrap")
-    if not bwrap:
-        return cmd
-    home = Path.home()
-    args = [
-        bwrap,
-        "--die-with-parent", "--unshare-pid", "--new-session",
-        "--ro-bind", "/", "/",
-        "--tmpfs", "/tmp",
-        "--bind", str(workdir), str(workdir),
-        "--tmpfs", str(home),
-    ]
-    # toolchains installed under $HOME (mise etc.) must stay reachable
-    installs = home / ".local" / "share" / "mise" / "installs"
-    if installs.is_dir():
-        args += ["--ro-bind", str(installs), str(installs)]
-    args += [
-        "--dev", "/dev", "--proc", "/proc",
-        "--chdir", str(workdir),
-        "--",
-        *cmd,
-    ]
-    return args
+    """The agent keeps the network: it has to reach ollama."""
+    return sandbox.wrap(cmd, workdir, network=True) if sandbox.available() else cmd
 
 
 def materialize_workspace(
@@ -165,6 +142,8 @@ def run_agentic_case(
         proc = subprocess.Popen(
             _sandbox_cmd(cmd, workdir),
             cwd=workdir,
+            env=sandbox.clean_env(),
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
