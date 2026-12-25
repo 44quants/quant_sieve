@@ -29,7 +29,10 @@ the distilled playbook — workflows, graders, GPU etiquette.
   Use the API,
   not direct writes.
 - **Config**: `~/.config/quantsieve/config.toml` (ollama_url, timeouts,
-  `max_concurrent_runs`)
+  `max_concurrent_runs`, `opencode_timeout_s`, `allow_unsandboxed`). A broken
+  file stops qsieve with a message; it does not fall back to defaults.
+- **One daemon per database** (lock on `<home>/daemon.lock`).
+  `qsieve service install` runs it as a systemd user unit.
 
 ```bash
 TOKEN=$(cat ~/.config/quantsieve/token)    # or `qsieve token`
@@ -59,7 +62,7 @@ curl -H "$H" :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 
 ```bash
 uv run qsieve status [-w 5]                # live view: resident models, running case, queue
-uv run qsieve leaderboard
+uv run qsieve leaderboard [--tests]        # groups, or every test
 uv run qsieve results -r <run_id> [-v]     # per-case scores + responses
 curl -H "$H" :8399/api/leaderboard
 ```
@@ -95,6 +98,7 @@ uv run qsieve judge -m <model> --result 12 --result 13      # specific cases
 curl -H "$H" -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
 curl -H "$H" :8399/api/review/judge            # poll {running,done,total,judged,errors,aborted}
 curl -H "$H" -X POST :8399/api/review/judge/abort   # cancel a running judge job
+curl -H "$H" :8399/api/review/count            # {n}, cheap
 curl -H "$H" :8399/api/review                  # the queue (rubric+reference attached)
 curl -H "$H" -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"}'
 ```
@@ -124,7 +128,11 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
   grading; transcript + verify output are stored per case), sandboxed via
   bwrap: read-only host fs, fresh /tmp and $HOME, only the workspace
   writable; opencode permissions additionally deny webfetch/websearch/
-  external_directory and keyfile globs.
+  external_directory and keyfile globs. `verify_script` graders run in the
+  same sandbox without network. Without bwrap both refuse to run, unless
+  `allow_unsandboxed` is set.
+- `timeout_s` limits the whole answer in wall-clock time, not the pause
+  between tokens.
 - opencode calls ollama's OpenAI-compat `/v1`, which **cannot override
   num_ctx** — so before each agentic case the runner creates a manifest-only
   variant tag `<name>-qs<k>k:<tag>` with `num_ctx` baked in (floor 256k —
@@ -142,10 +150,13 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
 
 ```
 qsieve/spec.py        YAML test schema + validation
-qsieve/engine/        runner (queue+lock), ollama client, graders, judge, opencode
+qsieve/engine/        runner (queue+lock), ollama client, graders, judge, opencode, sandbox
 qsieve/db.py          SQLite: runs, case_results, review overrides, model_archive
 qsieve/server.py      FastAPI REST + SSE + static UI
 qsieve/cli.py         typer CLI (serve/run/judge/list/leaderboard/results/...)
-qsieve/web/           dependency-free vanilla JS UI
+qsieve/webui.py       assets under a content-hash path, so browsers never run stale JS
+qsieve/service.py     systemd user unit
+qsieve/web/           dependency-free vanilla JS UI (sieve.js = the canvas on Compare)
+tests/                `uv run pytest` — no ollama or GPU needed
 tests are YAML in     qsieve/builtin_tests/ + <home>/tests/ (default ~/.local/share/quantsieve/tests/)
 ```

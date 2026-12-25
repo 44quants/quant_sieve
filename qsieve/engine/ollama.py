@@ -91,6 +91,14 @@ class OllamaClient:
         """Names of models currently resident in VRAM."""
         return [m.get("model") or m.get("name") for m in self.ps_detail()]
 
+    def _digest(self, model: str) -> str:
+        """Which exact build this tag names. Only the tag list knows it."""
+        want = model if ":" in model.rsplit("/", 1)[-1] else model + ":latest"
+        try:
+            return next((m.get("digest", "") for m in self.list_models() if m.get("name") == want), "")
+        except Exception:
+            return ""
+
     def show(self, model: str) -> dict[str, Any]:
         """Snapshot model metadata for reproducibility (quant, params, ctx)."""
         r = self._client.post("/api/show", json={"model": model})
@@ -99,7 +107,7 @@ class OllamaClient:
         details = data.get("details", {})
         return {
             "name": model,
-            "digest": (data.get("model_info") or {}).get("general.digest") or details.get("digest") or "",
+            "digest": self._digest(model),
             "parameter_size": details.get("parameter_size", ""),
             "quantization_level": details.get("quantization_level", ""),
             "family": details.get("family", ""),

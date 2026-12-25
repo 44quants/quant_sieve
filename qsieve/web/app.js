@@ -62,6 +62,16 @@ const fmtDur = s => { s = Math.round(+s || 0);
   if (h) return m ? `${h}h${m}m` : `${h}h`;
   return sec ? `${m}m${sec}s` : `${m}m`; };
 
+// stored times are UTC; people read their own clock
+const fmtWhen = (iso, n = 16) => {
+  const d = new Date(iso || "");
+  if (isNaN(d)) return "";
+  return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, n).replace("T", " ");
+};
+// field-median wall-clock of a whole test: every case counts, not just the first
+const testMedian = (pacer, tid) =>
+  Object.values(pacer[tid] || {}).reduce((a, b) => a + b, 0);
+
 // minimal YAML highlighter — regexes, not a parser; good enough for test specs
 function yamlHl(src) {
   const esc = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -106,12 +116,12 @@ const humanTip = r => {
 };
 
 function scoreCell(score, pending, nHuman, nFailed) {
-  return el("span", { class: "scorebar" },
+  return el("span", { class: "scorebar " + scoreClass(score) },
     el("span", { class: "track" }, el("span", { class: "fill", style: `width:${score ?? 0}%` })),
     el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)),
     nHuman ? ovMark(`${plural(nHuman, "case")} scored by human review / judge`, nHuman) : null,
     pending ? el("span", { class: "chip", "data-tip": `${plural(pending, "case")} awaiting human review` }, `${pending}⧖`) : null,
-    nFailed ? el("span", { class: "chip", "data-tip": `${plural(nFailed, "case")} errored/timed out — excluded from score` }, `${nFailed}⚠`) : null);
+    nFailed ? el("span", { class: "chip", "data-tip": `${plural(nFailed, "case")} errored or timed out — counted as 0` }, `${nFailed}⚠`) : null);
 }
 
 // opencode --format json event stream → compact action log for review.
@@ -149,9 +159,11 @@ function transcriptEl(jsonStr) {
 }
 
 function toast(msg, kind = "ok") {
-  const t = el("div", { class: `notice ${kind}`, style: "position:fixed;bottom:44px;right:20px;z-index:99;max-width:380px" }, msg);
-  document.body.append(t);
-  setTimeout(() => t.remove(), 4000);
+  let box = $("#toasts");
+  if (!box) document.body.append(box = el("div", { id: "toasts", role: "status" }));
+  const t = el("div", { class: `notice ${kind}` }, msg);
+  box.append(t);
+  setTimeout(() => t.remove(), kind === "err" ? 8000 : 4000);
 }
 
 // ---- styled tooltips: elements with data-tip get a floating tip on hover
@@ -170,6 +182,14 @@ document.addEventListener("mouseover", e => {
   const above = r.top - _tip.offsetHeight - 7;
   _tip.style.top = (above > 4 ? above : r.bottom + 7) + "px";
 });
+// a tip that follows the pointer, for things drawn on a canvas; null hides it
+function showTipAt(text, x, y) {
+  _tip.classList.toggle("hidden", !text);
+  if (!text) return;
+  _tip.textContent = text;
+  _tip.style.left = Math.max(6, Math.min(x - _tip.offsetWidth / 2, innerWidth - _tip.offsetWidth - 6)) + "px";
+  _tip.style.top = (y - _tip.offsetHeight - 14) + "px";
+}
 document.addEventListener("scroll", () => { _tipFor = null; _tip.classList.add("hidden"); }, true);
 
 // ---------------------------------------------------------------- modal
@@ -215,7 +235,7 @@ async function notesModal(model) {
   const runSel = el("select", null,
     el("option", { value: "" }, "general note"),
     myRuns.map(r => el("option", { value: r.id },
-      `run ${r.id.slice(0, 8)} · ${(r.created_at || "").slice(0, 10)}`)));
+      `run ${r.id.slice(0, 8)} · ${fmtWhen(r.created_at, 10)}`)));
   const ta = el("textarea", { class: "note-ta", rows: 3,
     placeholder: "remark about this model — quirks, strengths, where it fails…" });
   const list = el("div", { class: "notes-list" });
@@ -226,7 +246,7 @@ async function notesModal(model) {
         "no remarks yet — review notes land here too"));
     for (const n of notes) {
       const meta = el("div", { class: "note-meta dim" },
-        (n.created_at || "").slice(0, 16).replace("T", " "),
+        fmtWhen(n.created_at),
         " · ", n.run_id
           ? el("a", { href: "#/run/" + n.run_id, onclick: () => close() },
               `run ${n.run_id.slice(0, 8)}`)
@@ -254,10 +274,12 @@ async function notesModal(model) {
         el("button", { class: "primary", type: "button", onclick: async () => {
           const v = ta.value.trim();
           if (!v) return;
-          await api.post(`/api/models/${encodeURIComponent(model)}/notes`,
-            { note: v, run_id: runSel.value || null });
+          try {
+            await api.post(`/api/models/${encodeURIComponent(model)}/notes`,
+              { note: v, run_id: runSel.value || null });
+          } catch (err) { return toast(err.message, "err"); }
           notes.unshift({ kind: "note", note: v, run_id: runSel.value || null,
-                          created_at: new Date().toISOString().slice(0, 19) });
+                          created_at: new Date().toISOString() });
           ta.value = "";
           paint();
           toast("note saved");
@@ -416,7 +438,7 @@ async function cellModal(m, t, cell, lbModels) {
     runLinkBox.innerHTML = "";
     if (c?.run_id) runLinkBox.append(el("div", { style: "margin:8px 0" },
       el("a", { class: "btn", href: "#/run/" + c.run_id + "?test=" + encodeURIComponent(t?.id || "") },
-         `latest run ${c.run_at ? c.run_at.slice(0, 16).replace("T", " ") : ""} →`)));
+         `latest run ${fmtWhen(c.run_at)} →`)));
 
     casesBox.innerHTML = "";
     casesBox.append(el("div", { class: "dim", style: "font-size:11px" }, "loading cases…"));
@@ -602,8 +624,26 @@ const toYAML = obj => yamlMap(obj, 0);
 
 // ---------------------------------------------------------------- SSE bus
 const busListeners = new Set();
+let bus = null;
+// A reload leaves the old stream open for a while. Six of those are all the
+// connections a browser allows per host, and then every request hangs.
+addEventListener("pagehide", () => bus?.close());
+addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
 function connectBus() {
-  const bus = new EventSource("/api/events");
+  bus = new EventSource("/api/events");
+  let lost = false;
+  bus.onerror = () => {
+    lost = true;
+    const n = $("#ollama-status");
+    n.textContent = "daemon unreachable — retrying"; n.className = "nav-right down";
+  };
+  bus.onopen = () => {
+    if (!lost) return;
+    lost = false;
+    checkOllama();
+    // whatever happened meanwhile, this page did not hear about it
+    busListeners.forEach(fn => fn({ type: "resync" }));
+  };
   bus.onmessage = e => {
     try { const ev = JSON.parse(e.data); busListeners.forEach(fn => fn(ev)); } catch {}
   };
@@ -619,10 +659,10 @@ function setActiveNav(key) {
 
 async function refreshReviewBadge() {
   try {
-    const { items } = await api.get("/api/review");
+    const { n } = await api.get("/api/review/count");
     const b = $("#review-badge");
-    b.textContent = items.length;
-    b.classList.toggle("hidden", items.length === 0);
+    b.textContent = n;
+    b.classList.toggle("hidden", n === 0);
   } catch {}
 }
 
@@ -908,7 +948,7 @@ async function viewDashboard() {
   // wall-clock where it ran a test, the field median where it didn't (~ marks
   // rows containing estimates — keeps laps comparable across coverage gaps)
   let curCols = [];
-  const projMed = tid => Object.values(pacer[tid] || {})[0] || 0;
+  const projMed = tid => testMedian(pacer, tid);
   const modelLap = m => {
     let s = 0, est = 0;
     for (const ct of curCols) {
@@ -940,6 +980,16 @@ async function viewDashboard() {
   };
 
   const tblBox = el("div");
+  const sieve = Sieve.create({
+    onPick: (name, tid) => {
+      const m = lb.models.find(x => x.model === name);
+      if (tid) return cellModal(m, testsById.get(tid), m.tests[tid], lb.models);
+      lbFilter.models = new Set([name]); lbFilter.orient = "v";
+      paintOrient(); paintModelChips(); applyFilter();
+    },
+    tip: showTipAt,
+  });
+  app.prepend(sieve.el);
   app.append(tblBox);
 
   function applyFilter() {
@@ -957,6 +1007,11 @@ async function viewDashboard() {
     bar.clearBtn.style.display = (nVis !== tests.length || lbFilter.q.trim() || Object.keys(lbFilter.sel).length || lbFilter.models !== null) ? "" : "none";
     syncURL();
     tblBox.innerHTML = "";
+    sieve.set(visModels.map(m => ({ model: m.model, overall: agg(m).overall,
+        cells: Object.entries(m.tests).filter(([tid]) => visibleIds.has(tid))
+          .map(([test, c]) => ({ test, group: c.category.split("/")[0], n: c.n, score: c.score })) }))
+      .filter(m => m.cells.length)
+      .sort((a, b) => (b.overall ?? -1) - (a.overall ?? -1)));
     if (!visModels.length) {
       tblBox.append(el("div", { class: "card", style: "text-align:center;padding:30px" },
         el("p", { class: "dim" }, "No models selected — toggle some in the model chips above.")));
@@ -981,16 +1036,18 @@ async function viewDashboard() {
       ...colTests.map(ct => {
         const t = tests.find(x => x.id === ct.id);
         const lab = Object.entries(t?.labels || {}).map(([k, vs]) => vs.map(v => `${k}:${v}`).join("|")).join(" ");
-        return { key: ct.id, cls: "num", title: ct.id + (lab ? " · " + lab : ""),
+        return { key: ct.id, cls: "num" + (ct.first ? " cat-first" : ""), title: ct.id + (lab ? " · " + lab : ""),
                  label: ct.id.replace(/^(en|pl|agentic)-/, "") };
       }),
       { key: "time", label: "⏱", cls: "num", title: "Speedtest — total case wall-clock over visible tests · click a cell for the speed tab" },
     ];
 
     const tbl = el("table");
-    const catRow = el("tr", { class: "cat-head" }, el("th"), el("th"), el("th"), el("th"), el("th"), el("th"));
+    const catRow = el("tr", { class: "cat-head" }, el("th"),
+      ["hide-sm", "hide-sm", "hide-sm", "hide-sm"].map(c => el("th", { class: c })), el("th"));
     let lastCat = null, span = 0;
-    colTests.forEach(ct => {
+    colTests.forEach((ct, i) => {
+      ct.first = i === 0 || colTests[i - 1].cat !== ct.cat;
       if (ct.cat === lastCat) { span++; return; }
       if (lastCat !== null) catRow.append(el("th", { colspan: span }, lastCat));
       lastCat = ct.cat; span = 1;
@@ -1036,7 +1093,7 @@ async function viewDashboard() {
       }).forEach(m => {
         const { overall } = agg(m);
         const tr = el("tr", null,
-          el("td", { class: "pick" }, el("span", { class: "model-name" }, m.model),
+          el("td", { class: "pick mcell", "data-tip": m.model + " — click to see every test" }, el("span", { class: "model-name" }, m.model),
             gone(m.model) ? goneMark() : null),
           el("td", { class: "hide-sm pick" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm pick" }, m.meta?.parameter_size || "?"),
@@ -1046,7 +1103,8 @@ async function viewDashboard() {
             el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
-            const td = el("td", { class: "num lb-cell", "data-tip": "click for test details / rerun" });
+            const td = el("td", { class: "num lb-cell" + (ct.first ? " cat-first" : ""),
+              "data-tip": `${ct.id} · ${m.model} — click for details / rerun` });
             if (cell) td.append(scoreCell(cell.score, cell.pending, cell.n_human, cell.n_failed));
             else td.append(el("span", { class: "dim" }, "–"));
             td.onclick = e => { e.stopPropagation(); cellModal(m, testsById.get(ct.id), cell, lb.models); };
@@ -1187,7 +1245,7 @@ async function viewDashboard() {
 
   // live refresh: when a queued/running benchmark finishes, repaint scores
   const onDone = async ev => {
-    if (ev.type !== "run_done") return;
+    if (ev.type !== "run_done" && ev.type !== "resync") return;
     try { lb.models = (await api.get("/api/leaderboard")).models; applyFilter(); } catch {}
   };
   busListeners.add(onDone);
@@ -1274,7 +1332,7 @@ async function viewTestDetail(id) {
                        "data-tip": "builtin test — can't be edited via UI; copy its YAML into '+ New test' (new id) to fork it" }, "edit"),
     s.user_test
       ? el("button", { class: "danger", type: "button", onclick: async () => {
-          if (!await confirmBox(`Delete test '${s.id}'? The YAML file will be removed.`, { danger: true, ok: "delete" })) return;
+          if (!await confirmBox(`Delete test '${s.id}'? It moves to the trash folder in the data directory.`, { danger: true, ok: "delete" })) return;
           try { await api.del("/api/tests/" + encodeURIComponent(s.id)); toast("test deleted"); location.hash = "#/tests"; }
           catch (e) { toast(e.message, "err"); }
         } }, "delete")
@@ -1807,6 +1865,7 @@ async function viewLaunch() {
       modelCbs[m.name] = cb;
       const del = el("button", { type: "button", class: "danger mrow-del",
         "data-tip": "remove from the ollama daemon — benchmark results are archived, not deleted" }, "Delete");
+      const tags = m.aliases?.length ? m.aliases : [m.name];   // the name shown can stand for several
       const warn = el("div", { class: "model-warn", style: "display:none" });
       const wrap = el("div", null,
         el("div", { class: "model-row" },
@@ -1817,9 +1876,9 @@ async function viewLaunch() {
                 el("span", { class: "chip" }, m.quant || "?"),
                 el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name (marketing vs measured)" }, m.parameter_size || "?"),
                 el("span", { class: "chip", "data-tip": "on-disk size of the quantized weights — VRAM use grows with context length" }, m.size_gb + "GB"),
-                m.aliases?.length ? el("span", { class: "chip dim",
+                tags.length > 1 ? el("span", { class: "chip dim",
                   "data-tip": "same weights — results group under this name: " + m.aliases.join(", ") },
-                  "⧉ " + m.aliases.length + " tag" + (m.aliases.length > 1 ? "s" : "")) : null))),
+                  "⧉ " + tags.length + " tags") : null))),
           del),
         warn);
       del.onclick = e => {
@@ -1827,13 +1886,14 @@ async function viewLaunch() {
         warn.style.display = "";
         warn.innerHTML = "";
         const yes = el("button", { class: "danger", style: "padding:4px 10px;font-size:11px" },
-          "delete " + m.name);
+          tags.length > 1 ? `delete ${tags.length} tags` : "delete " + tags[0]);
         const no = el("button", { type: "button", style: "padding:4px 10px;font-size:11px" }, "cancel");
         no.onclick = ev => { ev.preventDefault(); warn.style.display = "none"; };
         yes.onclick = async () => {
           yes.disabled = true;
           try {
-            const r = await api.del("/api/models/" + encodeURIComponent(m.name));
+            let r;
+            for (const tag of tags) r = await api.del("/api/models/" + encodeURIComponent(tag));
             if (r.archived_only) toast(m.name + " — not in ollama; results archived");
             else if (r.shared_with?.length) toast("entry removed — weights kept on disk (shared by " + r.shared_with.join(", ") + ")");
             else toast(m.name + " deleted — weights freed from disk");
@@ -1841,11 +1901,12 @@ async function viewLaunch() {
             paintArchived();
           } catch (err) { toast(err.message, "err"); yes.disabled = false; }
         };
-        const sharers = m.shared_with || [];
+        const sharers = (m.shared_with || []).filter(x => !tags.includes(x));
         const warnText = sharers.length
           ? "⚠ this entry shares its weights with " + sharers.join(", ") +
             " — deleting removes the entry only; the weights stay on disk and the other versions keep working. Benchmark results are archived, not deleted."
-          : "⚠ removes the model and its ~" + m.size_gb + "GB of weights from disk — every tool loses it (qsieve, opencode, other apps). Benchmark results are archived, not deleted — restorable below.";
+          : "⚠ removes the model and its ~" + m.size_gb + "GB of weights from disk" +
+            (tags.length > 1 ? " (tags " + tags.join(", ") + ")" : "") + " — every tool loses it (qsieve, opencode, other apps). Benchmark results are archived, not deleted — restorable below.";
         warn.append(
           el("span", null, warnText),
           el("span", { class: "btn-row", style: "margin-top:5px" }, yes, no));
@@ -1896,7 +1957,7 @@ async function viewLaunch() {
       missBox.append(el("div", { class: "miss-row" },
         el("span", { class: "mono", "data-tip": x.name }, x.name),
         el("span", { class: "dim miss-meta" },
-          `${plural(x.n_runs, "run")} · last ${(x.last_run || "").slice(0, 10)}`),
+          `${plural(x.n_runs, "run")} · last ${fmtWhen(x.last_run, 10)}`),
         el("span", { class: "miss-ctl" }, relink, sugMark, sel, arch)));
     });
   }
@@ -1916,7 +1977,7 @@ async function viewLaunch() {
       archived.forEach(a => {
         archBox.append(el("div", { class: "arch-row" },
           el("span", { class: "mono dim", "data-tip": a.model }, a.model),
-          el("span", { class: "dim", style: "font-size:10px" }, (a.archived_at || "").slice(0, 10)),
+          el("span", { class: "dim", style: "font-size:10px" }, fmtWhen(a.archived_at, 10)),
           el("a", { href: "#", onclick: async e => {
             e.preventDefault();
             try { await api.post("/api/models/" + encodeURIComponent(a.model) + "/unarchive", {}); paintArchived(); }
@@ -2093,7 +2154,7 @@ async function viewLaunch() {
 
   const launchBtn = el("button", { class: "primary", style: "width:100%;padding:12px" });
   launchBtn.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/><path d="M9 12H4s.55-3.03 2-4c1.62-1.08 5 0 5 0"/><path d="M12 15v5s3.03-.55 4-2c1.08-1.62 0-5 0-5"/></svg> Launch';
-  const msg = el("div", { style: "margin-top:10px" });
+  const msg = el("div");
   launchBtn.onclick = async () => {
     const selT = Object.entries(testCbs).filter(([, c]) => c.checked).map(([k]) => k);
     const selM = Object.entries(modelCbs).filter(([, c]) => c.checked).map(([k]) => k);
@@ -2107,7 +2168,7 @@ async function viewLaunch() {
       launchBtn.disabled = false;
     }
   };
-  right.append(launchBtn, msg);
+  right.append(el("div", { class: "launch-bar" }, msg, launchBtn));
   grid.append(el("div", null,
               el("h2", { style: "margin-top:0" }, "tests ", selLinks(testCbs, onTestPick, true)), left),
             el("div", null, el("h2", { style: "margin-top:0" }, "models"), right));
@@ -2207,7 +2268,7 @@ async function viewRuns() {
         el("td", { class: "model-name" }, r.model),
         statTd, progTd,
         el("td", { class: "dim" }, JSON.parse(r.test_ids_json || "[]").join(", ").slice(0, 60)),
-        el("td", { class: "dim mono" }, (r.created_at || "").slice(0, 19).replace("T", " ")));
+        el("td", { class: "dim mono" }, fmtWhen(r.created_at, 19)));
       tr.style.cursor = "pointer";
       tr.onclick = () => location.hash = "#/run/" + r.id;
       tb.append(tr);
@@ -2228,7 +2289,7 @@ async function viewRuns() {
   // SSE — rows update in place: status flips, progress counts up, the
   // running case shows live (test/case · +N tok as deltas stream in)
   const listener = ev => {
-    if (ev.type === "run_start" || ev.type === "run_done") { refreshRuns(); return; }
+    if (["run_start", "run_done", "resync"].includes(ev.type)) { refreshRuns(); return; }
     if (!ev.run_id) return;
     if (ev.type === "case_start") {
       live[ev.run_id] = { cur: `${ev.test_id}/${ev.case_id}`, tok: 0, _t: 0 };
@@ -2239,7 +2300,7 @@ async function viewRuns() {
       // lazily populate — the page may have opened mid-case, missing case_start
       const s = live[ev.run_id] || (live[ev.run_id] =
         { cur: `${ev.test_id}/${ev.case_id}`, tok: 0, _t: 0 });
-      s.tok++;
+      s.tok += ev.n || 1;
       if (Date.now() - s._t > 400) { s._t = Date.now(); paintLive(ev.run_id); }   // ~2fps, not per-token
     } else if (ev.type === "case_done") {
       const r = runs.find(x => x.id === ev.run_id);
@@ -2362,7 +2423,7 @@ async function viewRunDetail(id, query) {
       el("span", { class: "chip" }, "quant: " + (meta.quantization_level || "?")),
       el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name" }, "params: " + (meta.parameter_size || "?")),
       el("span", { class: "chip" }, "family: " + (meta.family || "?")),
-      el("span", { class: "chip", title: meta.digest }, "digest: " + String(meta.digest || "?").slice(0, 12)),
+      meta.digest ? el("span", { class: "chip", title: meta.digest }, "digest: " + String(meta.digest).slice(0, 12)) : null,
       el("span", { class: "chip" }, "ollama " + (meta.ollama_version || "?")),
       el("span", { class: "chip" }, r.hardware || "")),
     el("div", { class: "progress-wrap" }, progress),
@@ -2373,7 +2434,11 @@ async function viewRunDetail(id, query) {
   const listBox = el("div");
   app.append(el("h2", null, "cases"), listBox);
 
+  const painted = {};      // case -> what its card shows
   function renderCase(c) {
+    const sig = JSON.stringify(c);
+    if (painted[c.test_id + "/" + c.case_id] === sig) return;
+    painted[c.test_id + "/" + c.case_id] = sig;
     let card = caseCards[c.test_id + "/" + c.case_id];
     const score = c.score_human ?? c.score_auto;
     if (!card) {
@@ -2422,7 +2487,9 @@ async function viewRunDetail(id, query) {
     const saveBtn = el("button", null, "save human score");
     saveBtn.onclick = async () => {
       if (scoreInp.value === "") return;
-      await api.post("/api/review", { result_id: c.id, score: +scoreInp.value, note: noteInp.value || null });
+      try {
+        await api.post("/api/review", { result_id: c.id, score: +scoreInp.value, note: noteInp.value || null });
+      } catch (err) { return toast(err.message, "err"); }
       toast("score saved");
       refreshRun();
       refreshReviewBadge();
@@ -2486,6 +2553,7 @@ async function viewRunDetail(id, query) {
 
   // SSE live updates
   const listener = ev => {
+    if (ev.type === "resync") return refreshRun();
     if (ev.run_id !== id) return;
     if (ev.type === "case_start") {
       liveCaseKey = `${ev.test_id}/${ev.case_id}`;
@@ -2498,7 +2566,7 @@ async function viewRunDetail(id, query) {
       liveCaseKey = `${ev.test_id}/${ev.case_id}`;
       liveEl.textContent = `▶ ${liveCaseKey}`;
       const card = caseCards[ev.test_id + "/" + ev.case_id];
-      if (card) { card._resp.textContent += ev.delta; card._resp.scrollTop = card._resp.scrollHeight; }
+      if (card) { card._resp.append(ev.delta); card._resp.scrollTop = card._resp.scrollHeight; }
     }
     else if (ev.type === "case_done") refreshRun();
     else if (ev.type === "run_done") { setSpin(false); liveEl.textContent = ""; refreshRun(); busListeners.delete(listener); }
@@ -2523,6 +2591,8 @@ async function viewReview() {
   app.append(el("p", { class: "dim", style: "font-size:12.5px" },
     "Score each response 0–100 against the rubric. Human score overrides the auto score. ",
     el("span", { class: "kbd" }, "←"), " ", el("span", { class: "kbd" }, "→"), " adjust · ",
+    el("span", { class: "kbd" }, "1"), "…", el("span", { class: "kbd" }, "9"), " 10–90 · ",
+    el("span", { class: "kbd" }, "0"), " 100 · ",
     el("span", { class: "kbd" }, "Enter"), " save & next"));
 
   // LLM-as-judge — a strong model scores pending cases (whole queue or one model's)
@@ -2546,7 +2616,14 @@ async function viewReview() {
     show(0);
   };
   api.get("/api/models").then(d => {
-    (d.models || []).forEach(m => judgeSel.append(el("option", { value: m.name }, m.name)));
+    const models = d.models || [];
+    models.forEach(m => judgeSel.append(el("option", { value: m.name }, m.name)));
+    // the judge used last time, or else the biggest model: a tiny one judges at random
+    let last = null;
+    try { last = localStorage.getItem("qs-judge"); } catch { /* private mode */ }
+    const best = models.find(m => m.name === last)
+      || models.reduce((a, b) => ((b.size_gb || 0) > (a?.size_gb || 0) ? b : a), null);
+    if (best) judgeSel.value = best.name;
   }).catch(() => {});
   let judgePoll = null;
   const watchJudge = () => {
@@ -2566,9 +2643,10 @@ async function viewReview() {
           toast(`judge scored ${job.judged}/${job.total} ${plural(job.total, "case")}` +
                 (job.aborted ? " (aborted)" : "") +
                 (job.errors?.length ? ` — ${job.errors.length} failed` : ""));
-          viewReview();
-        }
-      } catch { clearInterval(judgePoll); judgePoll = null; }
+          if ($("#review-badge") && location.hash.startsWith("#/review")) route();
+        } else if (job.errors?.length) toast("judge failed: " + job.errors[0].error, "err");
+        judgeBtn.disabled = false;
+      } catch { clearInterval(judgePoll); judgePoll = null; judgeBtn.disabled = false; }
     }, 1500);
   };
   judgeAbort.onclick = async () => {
@@ -2584,6 +2662,7 @@ async function viewReview() {
     judgeBtn.disabled = true;
     try {
       const body = { model: judgeSel.value };
+      try { localStorage.setItem("qs-judge", judgeSel.value); } catch { /* private mode */ }
       if (scopeSel.value) body.for_model = scopeSel.value;
       await api.post("/api/review/judge", body);
       judgeProg.textContent = "queued — judging waits for the GPU lock";
@@ -2591,7 +2670,7 @@ async function viewReview() {
     } catch (err) { toast(err.message, "err"); judgeBtn.disabled = false; }
   };
   const agentBtn = el("button", { type: "button",
-    "data-tip": "copy a ready-made instruction — paste it to Devin / any agent and it will drive the judge via the API" },
+    "data-tip": "copy a ready-made instruction — paste it to any coding agent and it will drive the judge via the API" },
     "copy for agent");
   agentBtn.onclick = async () => {
     if (!judgeSel.value) return toast("no model selected", "err");
@@ -2624,6 +2703,7 @@ async function viewReview() {
 
   const queue = [...items];
   let idx = 0;
+  let submit = () => {}, nudge = () => {}, currentScore = () => 0;
 
   const container = el("div");
   app.append(container);
@@ -2633,18 +2713,26 @@ async function viewReview() {
     const c = queue[idx];
     const gd = JSON.parse(c.grader_detail_json || "{}");
     container.innerHTML = "";
+    if (!c) return;
 
     const trEl = c.transcript_json ? transcriptEl(c.transcript_json) : null;
     const slider = el("input", { type: "range", min: 0, max: 100, value: c.score_human ?? 50 });
     const big = el("div", { class: "score-big" }, slider.value);
     const note = el("input", { placeholder: "note (optional)" });
+    currentScore = () => +slider.value;
     slider.oninput = () => { big.textContent = slider.value; big.className = "score-big " + scoreClass(+slider.value); };
 
-    const submit = async (advance = true) => {
-      await api.post("/api/review", { result_id: c.id, score: +slider.value, note: note.value || null });
-      queue.splice(idx, 1);
+    let saving = false;
+    submit = async () => {
+      if (saving) return;
+      saving = true;
+      try {
+        await api.post("/api/review", { result_id: c.id, score: +slider.value, note: note.value || null });
+      } catch (err) { saving = false; return toast(err.message, "err"); }
+      queue.splice(queue.indexOf(c), 1);
+      items.splice(items.indexOf(c), 1);
       refreshReviewBadge();
-      if (!queue.length) { viewReview(); return; }
+      if (!queue.length) { route(); return; }
       show(Math.min(idx, queue.length - 1));
     };
 
@@ -2686,15 +2774,28 @@ async function viewReview() {
           el("button", { onclick: () => show(idx - 1) }, "← prev"),
           el("button", { onclick: () => show(idx + 1) }, "next →"))));
 
-    const keyHandler = e => {
-      if (e.target.tagName === "INPUT" && e.target.type !== "range" || e.target.tagName === "TEXTAREA") return;
-      if (e.key === "ArrowLeft") { slider.value = +slider.value - 5; slider.oninput(); }
-      else if (e.key === "ArrowRight") { slider.value = +slider.value + 5; slider.oninput(); }
-      else if (e.key === "Enter") { submit(); }
-    };
-    document.addEventListener("keydown", keyHandler);
-    routeCleanup = () => { document.removeEventListener("keydown", keyHandler); if (judgePoll) clearInterval(judgePoll); };
+    nudge = by => { slider.value = +slider.value + by; slider.oninput(); };
+    slider.oninput();
   }
+  // One handler for the page. It always acts on the case on screen: `submit`
+  // and `nudge` are replaced each time show() brings up another one.
+  const keyHandler = e => {
+    const t = e.target;
+    if (e.ctrlKey || e.metaKey || e.altKey || $(".modal-overlay")) return;
+    if (["TEXTAREA", "SELECT", "BUTTON", "A"].includes(t.tagName)) return;
+    if (t.tagName === "INPUT" && t.type !== "range") {
+      if (e.key === "Enter") submit();       // from the note field
+      return;
+    }
+    if (e.key === "ArrowLeft") nudge(-5);
+    else if (e.key === "ArrowRight") nudge(5);
+    else if (e.key === "Enter") submit();
+    else if (/^[0-9]$/.test(e.key)) nudge((e.key === "0" ? 100 : +e.key * 10) - currentScore());
+    else return;
+    e.preventDefault();
+  };
+  document.addEventListener("keydown", keyHandler);
+  routeCleanup = () => { document.removeEventListener("keydown", keyHandler); clearInterval(judgePoll); };
   show(0);
 }
 
@@ -2731,7 +2832,7 @@ async function viewSpeedtest() {
     // test set, so laps stay comparable across coverage gaps (est counts
     // the estimated tests → rendered with ~)
     const base = scope || new Set(lb.models.flatMap(m => [...timed(m)]));
-    const med = t => Object.values(pacer[t] || {})[0] ?? 0;
+    const med = t => testMedian(pacer, t);
     const lap = m => {
       if (!base.size) return null;
       let lap = 0, est = 0;
@@ -2752,7 +2853,7 @@ async function viewSpeedtest() {
     // a model's projected lap over a test set — its real wall-clock where it
     // ran that test, the field median elsewhere
     const proj = (m, tids) => tids.reduce((a, t) =>
-      a + (m.tests[t]?.time_ms ?? Object.values(pacer[t] || {})[0] ?? 0), 0);
+      a + (m.tests[t]?.time_ms ?? testMedian(pacer, t)), 0);
     return {
       timed, lap, ranked, proj, qualified,
       nBase: base.size,
@@ -3040,7 +3141,7 @@ async function viewSpeedtest() {
       const color = RACER_COLORS[(i + 1) % RACER_COLORS.length];
       const r = { name: n, color, ownSeg: {}, total: 0, caseRows: [] };
       liveCtx.tids.forEach(t => {
-        const ms = m.tests[t]?.time_ms ?? Object.values(pacer[t] || {})[0] ?? 60000;
+        const ms = m.tests[t]?.time_ms ?? (testMedian(pacer, t) || 60000);
         r.ownSeg[t] = ms; r.total += ms;
       });
       // synthetic ticks until the real per-case fetch lands
@@ -3167,8 +3268,12 @@ async function viewSpeedtest() {
     const segs = allKit.leader ? tests.map(t => t.id)
       .filter(tid => allKit.leader.m.tests[tid]?.time_ms != null)
       .map(tid => ({ id: tid, ms: allKit.leader.m.tests[tid].time_ms })) : [];
+    if (allKit.leader) {
+      paintClock(allKit.leader.l.lap / 1000,
+        [allKit.leader.l.est ? "🏆 fastest lap, partly estimated — " : "🏆 fastest lap — ", el("span", { style: "color:var(--accent)" }, allKit.leader.m.model)]);
+    }
     paintTrack(segs.length ? segs
-      : tests.map(t => ({ id: t.id, ms: (Object.values(pacer[t.id] || {})[0] || 60000) })));
+      : tests.map(t => ({ id: t.id, ms: (testMedian(pacer, t.id) || 60000) })));
   }
   function stopReplay() {
     if (mode !== "replay" && mode !== "done") return;
@@ -3180,7 +3285,6 @@ async function viewSpeedtest() {
     mainFuel.nm.textContent = ""; mainFuel.t.textContent = "";
     fuelColor(mainFuel, "");
     paintCart(null);
-    paintClock(null);
     statusLine.textContent = "Tick models below, then hit replay";
     paintIdleTrack();
     renderRows(); paintBtn();
@@ -3301,7 +3405,7 @@ async function viewSpeedtest() {
     // shape every racer drives at its own pace
     const base = tests.map(t => t.id).filter(tid =>
       racers.some(r => r.m.tests[tid]?.time_ms != null));
-    const segs = base.map(t => ({ id: t, ms: Object.values(pacer[t] || {})[0]
+    const segs = base.map(t => ({ id: t, ms: testMedian(pacer, t)
       || racers.reduce((a, r) => a + (r.m.tests[t]?.time_ms || 0), 0) / racers.length || 60000 }));
     // per-case durations — each fuel strip burns at its own model's REAL pace
     await Promise.all(racers.map(async r => {

@@ -14,8 +14,9 @@ evaluation and agentic tasks via OpenCode.
   `contains`, `regex`, `json`, `numeric`, `verify_script`) so results are
   reproducible. Anything subjective goes to a built-in **human review
   queue** in the UI — the human score always overrides the auto score.
-  There is no LLM-as-judge: a benchmark should not silently depend on
-  another model's opinions.
+  A strong local model can judge that queue when you ask it to
+  (`qsieve judge`); it never happens on its own, its verdicts are marked
+  `[judge <model>]`, and you can override them.
 - **Anti-contamination.** The flagship tests use *invented systems*
   (a made-up game, made-up operators, a fictional article) so memorized
   knowledge cannot leak in. Seeded `params` regenerate numbers every run.
@@ -53,7 +54,8 @@ evaluation and agentic tasks via OpenCode.
 - **Source of truth for results:** SQLite at
   `~/.local/share/quantsieve/qsieve.db`.
 - **Config:** `~/.config/quantsieve/config.toml` and/or `QSIEVE_*` env vars
-  (`QSIEVE_OLLAMA_URL`, `QSIEVE_HOME`, `QSIEVE_PORT`).
+  (`QSIEVE_OLLAMA_URL`, `QSIEVE_HOME`, `QSIEVE_PORT`). A file that cannot
+  be read is an error, not a silent return to defaults.
 
 ## Install
 
@@ -92,6 +94,26 @@ so treat it like a password.
 
 Dev mode without installing: `uv run qsieve serve`.
 
+### Keep it running
+
+```bash
+qsieve service show        # print the systemd user unit
+qsieve service install     # start it now and at every login
+qsieve service uninstall
+```
+
+One daemon serves one database; a second one refuses to start.
+
+### Sandbox
+
+Code written by a model runs inside [bubblewrap](https://github.com/containers/bubblewrap),
+both while the agent works and when `verify_script` grades it. It sees a
+read-only system, an empty home and its own workspace. Other disks,
+credentials and secret environment variables are hidden, and grading has
+no network. Install `bubblewrap` for the tests that run code; the others
+work without it. `allow_unsandboxed = true` in the config runs such code
+with your full rights instead. Do that only on a throwaway machine.
+
 ## Agent skill — `skills/quantsieve/`
 
 `skills/quantsieve/SKILL.md` teaches an agent to drive QuantSieve:
@@ -117,17 +139,24 @@ qsieve list tests                     # all discovered tests
 qsieve list models                    # ollama models w/ size & quant
 qsieve list runs                      # run history
 qsieve run -t pl-* -t en-logic-* -m qwen3.8:27b [-m llama3.2:3b]
-qsieve leaderboard                    # score matrix
+qsieve leaderboard [--tests]          # scores per group, or per test
 qsieve results -r <run_id> [-v]       # per-case outputs
 qsieve validate tests/my-test.yaml    # lint a test file
+qsieve judge -m <strong model>        # score the review queue
+qsieve status [-w 5]                  # what is running, what is in VRAM
 qsieve token                          # auth token + one-click login URL
 qsieve serve [--port 8399]
 ```
 
+`qsieve run` exits with 0 when every run completed, 2 when one failed and
+130 on Ctrl-C.
+
 ## Web UI
 
-- **Dashboard** — leaderboard: models × tests, category groups, overall
-  score (mean of category means), pending-review markers.
+- **Compare** — the sieve: each case is a grain, passed ones fall through
+  the mesh, failed ones stay caught on it; hover for the test, click for
+  its cases. Below it, models × tests with category groups and the overall
+  score (mean of category means), in either orientation.
 - **Tests** — browse, inspect prompts/graders, **New test** wizard
   (form → live YAML preview → server-side validation → save).
   The wizard supports **agent-assisted authoring**: a "copy agent spec"
@@ -136,14 +165,16 @@ qsieve serve [--port 8399]
   result or drop a `.yaml` file and **load into form** validates it and
   hydrates the form — complex cases (`multi` graders, inline `workspace`
   files) are kept as raw YAML. **Discard** abandons the draft; user tests
-  can be deleted from the test detail page.
+  can be deleted from the test detail page (they move to `trash/` in the
+  data directory).
 - **Launch** — pick tests and models, set seed/temperature/ctx/timeout.
 - **Runs** — live progress via SSE (responses stream into the page),
   per-case prompt/response/timing/grader detail, human score override.
 - **Review** — the human-review queue: prompt, response, rubric and
   reference answer side by side, 0–100 slider, `←`/`→` to adjust,
-  `Enter` to save & advance.
-- **Compare** — side-by-side model matrices with category means.
+  `1`–`9` and `0` for 10–100, `Enter` to save & advance.
+- **Speedtest** — lap times over the same tests, live runs on the track,
+  and replays that race several models.
 
 ## Test format
 
@@ -179,7 +210,7 @@ cases:
 | `contains` | `terms`, `forbidden`, `require_all` | fraction of terms found |
 | `regex` | `pattern`, `full`, `ignore_case` | search or fullmatch |
 | `json` | `type`, `required`, `fields` | extracts first JSON from response |
-| `numeric` | `expected` or `expr`, `rel_tolerance`, `abs_tolerance` | `expr` evaluates over case params |
+| `numeric` | `expected` or `expr`, `rel_tolerance`, `abs_tolerance` | `expr` evaluates over case params; reads `1,000`, `1 000` and `−5` |
 | `verify_script` | `script` (file in test dir) or `command` | runs in workspace; `SCORE=<0..1>` line or exit code |
 | `manual` | `rubric`, `reference` | sends the case to the human Review queue |
 | `multi` | `graders` (list, each with `weight`) | weighted combination of any of the above |

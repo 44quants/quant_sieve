@@ -322,3 +322,14 @@ def test_review_count_matches_the_queue(tmp_path):
         db.update_case(r, "t", "a", status="needs_review")
         db.set_run_status(r, "completed")
     assert db.review_count() == len(db.review_queue())
+
+
+def test_model_digest_comes_from_the_tag_list(monkeypatch):
+    from qsieve.engine.ollama import OllamaClient
+
+    client = OllamaClient("http://127.0.0.1:1")
+    monkeypatch.setattr(client, "list_models", lambda: [
+        {"name": "a:latest", "digest": "one"}, {"name": "org/b:4b", "digest": "two"}])
+    assert client._digest("a") == "one"
+    assert client._digest("org/b:4b") == "two"
+    assert client._digest("gone:1b") == ""

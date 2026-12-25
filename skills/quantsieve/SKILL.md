@@ -25,7 +25,7 @@ qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b     # foreground, stre
 qsieve run -t agentic-forge -m qwen4:35b-a3b-q4_K_M -c vm-opt  # one case only
 # API subset: options.cases = {test_id: [case_id,...]}; UI: ↻ on a case row
 qsieve status [-w 5]     # live: resident VRAM models, running case, queue
-qsieve leaderboard ; qsieve results -r <run_id> [-v]
+qsieve leaderboard [--tests] ; qsieve results -r <run_id> [-v]
 # or API (returns immediately, queued):
 curl -H "$H" -X POST :8399/api/launch -d '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
 curl -H "$H" :8399/api/runs/<id>          # poll until "active": false
@@ -84,7 +84,8 @@ curl -H "$H" -X DELETE :8399/api/models/<name>    # archives benchmark data (res
   under test must not edit its own grader), `QSIEVE_RESPONSE_FILE`,
   `QSIEVE_CASE_ID`, `QSIEVE_PARAMS_JSON` (the case's sampled params —
   lets a verifier recompute the ground-truth answer for param cases).
-  Emit `SCORE=<0..1>` or use exit code.
+  Emit `SCORE=<0..1>` or use exit code. It runs sandboxed: no network,
+  empty home, no other disks.
 - **Duplicate test ids**: first dir wins — `./tests/` (cwd) →
   `~/.local/share/quantsieve/tests/` → builtin. Shadowing is silent.
 - **`runner: opencode`** tests need a workspace (dir or inline files) and
