@@ -1,0 +1,102 @@
+id: agentic-frontier
+name: "Frontier: optimization, dynamic graphs, parsing and state"
+description: >
+  Four independent OpenCode programming tasks requiring tool use.
+  Each has five hidden groups with exact outputs, including seeded
+  differential checks and adversarial inputs. Each group earns 20 points.
+category: agentic/coding
+labels: {origin: ai, domain: agentic, lang: en}
+tags: [agentic, python, algorithms, hard]
+version: 2
+runner: opencode
+defaults: {temperature: 0, seed: 42, timeout_s: 900}
+cases:
+  - id: kiln
+    prompt: |
+      Read IO.md. Build an exact kiln scheduler in solve.py.
+      Instance = [switch, jobs]. Jobs are indexed from 0. Each job is
+      [family, duration, release, deadline, reward, prerequisites].
+      Choose any subset and order. One kiln, initially free at time 0.
+      All prerequisites (indices) must be completed before starting the job.
+      Cyclic requirements are possible. Before each job except the first,
+      switching from a different family takes 'switch' time immediately
+      after the previous completion, even if the new job isn't released yet.
+      Thus finish = max(release, previous_finish + setup) + duration.
+      Finish must be <= deadline. No voluntary delays.
+      Return [total_reward, final_finish, sequence_of_indices].
+      Maximize total reward, then minimize final finish, then choose the
+      lexicographically smallest entire sequence (standard list order).
+      Empty schedule gives [0,0,[]]. Beware waiting can erase earlier delays.
+      0..15 jobs, families 0..3, durations 1..10, switch 0..8, times 0..200,
+      rewards -20..50. All numbers integers. Small batches <=40 instances
+      of <=8 jobs. Example [2,[[0,2,0,4,-1,[]],[1,1,3,5,8,[0]]]]
+      gives [7,5,[0,1]].
+    grader: &grade
+      kind: verify_script
+      command: python3 -I "$QSIEVE_TEST_DIR/verify.py"
+      timeout_s: 75
+      diagnose_timeout: true
+  - id: live-wires
+    prompt: |
+      Read IO.md. Write solve.py to analyze an offline log of changing
+      undirected parity constraints on n binary variables indexed from 0.
+      Instance = [n, events]. Initially no constraints.
+      ["+",id,u,v,p] adds x[u] XOR x[v] = p, p in {0,1}.
+      ["-",id] removes that active constraint. Integer IDs are unique
+      while active but reusable. Parallel edges and self loops are legal.
+      ["?",u,v] asks for the relation using currently active edges.
+      Return an array with one integer per query in order:
+      -1 if disconnected (even if either component is contradictory),
+      -2 if connected but their component has no consistent assignment,
+      otherwise the implied XOR (0 or 1). Ignore conflicts elsewhere.
+      Example [2,[["+",1,0,0,1],["?",0,1],["?",0,0],["-",1],["?",0,0]]]
+      gives [-1,-2,0].
+      n <= 50000, up to 150000 events, small batches <=30 logs of <=300
+      events each. Rebuilding the graph per query may be too slow.
+    grader: *grade
+  - id: derivations
+    prompt: |
+      Read IO.md. Write solve.py for a weighted grammar.
+      Instance = [word, rules]. Start symbol is S. Each rule is
+      [lhs,rhs,cost]. lhs is one uppercase letter, rhs is either "",
+      a single lowercase terminal, one uppercase symbol, or two uppercase
+      symbols (concatenate in order). Empty rhs emits nothing. All costs
+      are positive integers <=100. Cycles, nullable symbols, duplicate
+      rules and useless symbols are allowed.
+      Return [minimum total cost, number of minimum-cost parse trees
+      modulo 1000000007] for generating word exactly, or [-1,0] if
+      impossible. Cost sums over all nodes. Trees are ordered and labeled
+      by rule INDEX, so identical rules count separately. Expansion order
+      does not distinguish trees. Count only finite trees.
+      Example ["a",[["S","SS",1],["S","",1],["S","a",4],["S","a",4]]]
+      gives [4,2]. Up to 10 symbols, 45 rules, 55 lowercase characters.
+      Small batches <=40 instances with word length <=7.
+    grader: *grade
+  - id: time-map
+    timeout_s: 1500
+    prompt: |
+      Read IO.md. Implement a versioned interval editor in solve.py.
+      Instance is an array of commands. Each version maps integer points
+      to integer values, initially all 0 in version 0. Only edit commands
+      create versions, numbered 1,2,... in creation order, even for no-ops.
+      All input version numbers already exist. Ranges are half-open [l,r).
+      ["add",base,l,r,d] creates a copy of base adding d in that range.
+      ["paste",base,l,r,src,x] creates a copy of base replacing each point
+      i in range with src's value at x+i-l. Always read immutable snapshots,
+      including for overlapping self copies.
+      ["merge",ancestor,left,right] creates a version by pointwise three-way
+      merge. If both sides agree take that value. If only one differs from
+      ancestor take the changed value. If both differ from ancestor and
+      disagree, keep ancestor there and record a conflict there.
+      The given ancestor is authoritative, regardless of actual history.
+      ["view",version,l,r] queries values; ["clashes",version,l,r] queries
+      conflict flags (1 or 0) produced by THAT edit only. Conflict flags
+      never propagate; non-merge versions have no conflicts.
+      Answer is an array in query order. Each query returns sorted maximal
+      contiguous runs [start,end,value] clipped to the range, omitting zeros.
+      Example [["add",0,1,4,3],["paste",1,2,5,1,1],["view",2,0,6]]
+      gives [[[1,5,3]]]. All numbers integers, coordinates (including source
+      spans) within +/-10^12, l<=r, abs(d)<=100. Up to 250 commands with
+      <=2000 nonzero runs per version. Small batches <=20 instances with
+      <=100 commands each. Do not iterate over individual points.
+    grader: *grade

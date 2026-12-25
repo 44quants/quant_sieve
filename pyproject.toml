@@ -27,3 +27,7 @@ packages = ["qsieve"]
 dev = [
     "pytest>=8.0",
 ]
+
+[tool.pytest.ini_options]
+# Benchmark workspaces include intentionally failing tests for agents to fix.
+testpaths = ["tests"]

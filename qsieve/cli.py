@@ -108,7 +108,9 @@ def run(
         options["cases"] = only
         specs = Runner.filter_cases(specs, only)
 
+    shared_options = options
     for m in model:
+        options = shared_options.copy()  # launched_tag belongs to this model only
         lock = RunLock(cfg.home / "run.lock")
         try:
             lock.acquire({"model": m, "test_ids": [t.id for t in specs], "via": "cli"})
@@ -484,6 +486,12 @@ def results(run: str = typer.Option(..., "--run", "-r"), verbose: bool = typer.O
             + (f"  [dim]{c['tps']} tok/s ttft={c['ttft_ms']}ms[/]" if c["tps"] else "")
             + meta
         )
+        if verbose and c["grader_detail_json"]:
+            detail = json.loads(c["grader_detail_json"])
+            if detail.get("timeout_diagnostic"):
+                console.print("  Timeout diagnostic (unscored)")
+            if detail.get("stdout"):
+                console.print(Text(detail["stdout"].rstrip(), style="dim"))
         if verbose and c["response"]:
             console.print(Text(c["response"][:1500], style="dim"))
             console.print()

@@ -339,25 +339,39 @@ class Runner:
                 if transcript:
                     fields["transcript_json"] = transcript
 
-                if chat.error == "aborted" or _abort():
-                    fields["status"] = "error"
-                    fields["error"] = "aborted"
-                    aborted = True
-                elif chat.timed_out:
-                    fields["status"] = "timeout"
-                    fields["error"] = chat.error
-                elif chat.error:
-                    fields["status"] = "error"
-                    fields["error"] = chat.error
-                else:
-                    ctx = GradeContext(
-                        workspace=workdir,
-                        test_dir=spec.base_dir,
-                        case_id=case.id,
-                        params=params,
-                        timeout_s=self.cfg.default_timeout_s,
-                    )
-                    try:
+                try:
+                    if chat.error == "aborted" or _abort():
+                        fields["status"] = "error"
+                        fields["error"] = "aborted"
+                        aborted = True
+                    elif chat.timed_out:
+                        fields["status"] = "timeout"
+                        fields["error"] = chat.error
+                        # Inspect unfinished work only when the author opted in.
+                        # Keep it separate from scores and verdict carry-over.
+                        if (workdir and case.grader.kind == "verify_script"
+                                and case.grader.options.get("diagnose_timeout")):
+                            ctx = GradeContext(workspace=workdir, test_dir=spec.base_dir,
+                                               case_id=case.id, params=params,
+                                               timeout_s=self.cfg.default_timeout_s)
+                            result = grade(case.grader, chat.text, ctx)
+                            fields["grader_detail_json"] = {
+                                "timeout_diagnostic": True,
+                                "progress_pct": (round(result.score * 100, 2)
+                                                 if result.score is not None else None),
+                                **result.detail,
+                            }
+                    elif chat.error:
+                        fields["status"] = "error"
+                        fields["error"] = chat.error
+                    else:
+                        ctx = GradeContext(
+                            workspace=workdir,
+                            test_dir=spec.base_dir,
+                            case_id=case.id,
+                            params=params,
+                            timeout_s=self.cfg.default_timeout_s,
+                        )
                         res = grade(case.grader, chat.text, ctx)
                         if res.needs_review:
                             fields["status"] = "needs_review"
@@ -380,9 +394,9 @@ class Runner:
                                           "", prev["human_note"] or "").strip()
                             tag = f"[carried from run {prev['run_id'][:8]}]"
                             fields["human_note"] = f"{note} {tag}".strip()
-                    finally:
-                        if workdir:
-                            shutil.rmtree(workdir, ignore_errors=True)
+                finally:
+                    if workdir:
+                        shutil.rmtree(workdir, ignore_errors=True)
 
                 self.db.update_case(run_id, spec.id, case.id, **fields)
                 self.db.bump_done(run_id)
@@ -423,7 +437,7 @@ class Runner:
             prompt=prompt,
             workdir=workdir,
             ollama_url=self.cfg.ollama_url,
-            timeout_s=case.timeout_s or self.cfg.opencode_timeout_s,
+            timeout_s=case.timeout_s or int(opts.get("timeout_s", self.cfg.opencode_timeout_s)),
             # /v1 can't set num_ctx per request — bake a variant tag instead.
             # opencode's system prompt + tool calls need real room: floor
             # 256k (32k and even 128k overflowed the agentic loop on long

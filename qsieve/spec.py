@@ -145,7 +145,7 @@ _GRADER_KNOWN_OPTS: dict[str, set[str]] = {
     "json": {"required", "fields", "type", "weight"},
     "numeric": {"expected", "expr", "abs_tolerance", "rel_tolerance",
                 "strip_parens", "weight"},
-    "verify_script": {"script", "command", "timeout_s", "weight"},
+    "verify_script": {"script", "command", "timeout_s", "diagnose_timeout", "weight"},
     "manual": {"rubric", "reference", "weight"},
     "multi": {"weight"},
 }
@@ -177,8 +177,11 @@ def _check_grader_opts(kind: str, opts: dict[str, Any],
             _err(errors, where, "json 'fields' must be a mapping")
     elif kind == "numeric" and "expected" not in opts and "expr" not in opts:
         _err(errors, where, "numeric grader requires 'expected' or 'expr'")
-    elif kind == "verify_script" and not opts.get("script") and not opts.get("command"):
-        _err(errors, where, "verify_script grader requires 'script' or 'command'")
+    elif kind == "verify_script":
+        if not opts.get("script") and not opts.get("command"):
+            _err(errors, where, "verify_script grader requires 'script' or 'command'")
+        if not isinstance(opts.get("diagnose_timeout", False), bool):
+            _err(errors, where, "diagnose_timeout must be a boolean")
 
 
 def _parse_grader(raw: Any, errors: list[str], where: str) -> GraderSpec | None:

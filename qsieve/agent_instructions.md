@@ -121,6 +121,10 @@ cases:
 
 - The workspace is a temp dir — agents get a clean room, results are discarded.
 - The verifier runs AFTER the agent finishes, with cwd = the workspace.
+- For OpenCode, a top-level verify_script grader may set `diagnose_timeout: true`
+  to also inspect unfinished work after an agent timeout. This adds verifier
+  runtime (set its own timeout_s) and stores progress in grader details.
+  The case stays timed out and scores zero. Aborts skip verification.
 - Note honestly in `description` that agentic success requires structured
   tool-calling; many small models fail at ~0 — that is real signal.
 

@@ -10,9 +10,11 @@ after grading.
 from __future__ import annotations
 
 import json
+import queue
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -166,6 +168,7 @@ def run_agentic_case(
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
+            errors="replace",
             bufsize=1,
         )
     except FileNotFoundError:
@@ -173,6 +176,19 @@ def run_agentic_case(
         return result
 
     assert proc.stdout is not None
+    # readline can stall indefinitely during inference, even mid-event.
+    # Keep timeout and cancellation checks independent of JSONL delivery.
+    lines: queue.Queue[str] = queue.Queue()
+
+    def read_events():
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        finally:
+            lines.put("")
+
+    reader = threading.Thread(target=read_events, daemon=True)
+    reader.start()
     deadline = t0 + timeout_s
     try:
         while True:
@@ -180,16 +196,23 @@ def run_agentic_case(
                 proc.kill()
                 result.chat.error = "aborted"
                 break
-            if time.monotonic() > deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 proc.kill()
                 result.chat.timed_out = True
                 result.chat.error = f"timeout after {timeout_s}s"
                 break
-            line = proc.stdout.readline()
-            if not line:
-                if proc.poll() is not None:
-                    break
+            try:
+                line = lines.get(timeout=min(remaining, 0.25))
+            except queue.Empty:
                 continue
+            if not line:
+                try:
+                    proc.wait(timeout=min(remaining, 0.25))
+                    break
+                except subprocess.TimeoutExpired:
+                    lines.put("")
+                    continue
             line = line.strip()
             if not line:
                 continue
@@ -214,8 +237,12 @@ def run_agentic_case(
             try:
                 proc.terminate()
                 proc.wait(timeout=5)
-            except Exception:
+            except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()
+        reader.join(timeout=1)
+        if not reader.is_alive():
+            proc.stdout.close()
 
     end = time.monotonic()
     result.chat.text = "".join(text_parts)

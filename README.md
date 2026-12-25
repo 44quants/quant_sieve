@@ -215,6 +215,43 @@ under test is injected automatically. Grade with `verify_script`.
 | `pl-tlumaczenie` | polish/tlumaczenie | EN→PL translation |
 | `agentic-*` | agentic/coding | OpenCode: fix code, write scripts |
 
+### Frontier agent benchmark
+
+[agentic-frontier](benchmarks/agentic-frontier/test.yaml) is an optional
+four-case suite for models that saturate the introductory OpenCode tasks.
+Copy the entire directory to the configured QuantSieve home once. For
+example, on a fresh install using the default data directory, run
+
+```bash
+uv run qsieve validate benchmarks/agentic-frontier/test.yaml
+mkdir -p ~/.local/share/quantsieve/tests
+cp -r benchmarks/agentic-frontier ~/.local/share/quantsieve/tests/
+uv run qsieve run -t agentic-frontier -m qwen3.8-256k:27b -m qwen4-256k:35b-a3b-q4_K_M
+```
+
+| Case | What distinguishes a complete solution |
+|---|---|
+| `kiln` | Exact job selection, setup costs, dependencies and stable tie-breaking after waiting |
+| `live-wires` | Dynamic connectivity with deletions and component-local contradictions |
+| `derivations` | Minimum-cost parsing and multiplicities with nullable symbols and cycles |
+| `time-map` | Immutable range edits, overlapping copies and three-way conflict tracking |
+
+Frontier v2 allows 25 minutes for `time-map` and 15 minutes each for the
+other tasks. To refresh just that case after a v1 run, use
+`uv run qsieve run -t agentic-frontier -c time-map -m qwen3.8-256k:27b`.
+
+Each task earns 20 points per fully correct group. The suite score is the
+mean of all four tasks. The verifier uses fixed inputs (generator seed
+314159), so changing the launch seed leaves the checks unchanged. Compare
+runs on the same host. Each group has an eight-second execution budget
+after the agent finishes writing its solution. The verifier requires
+Linux with bubblewrap, user namespaces and Python 3.11+ at
+`/usr/bin/python3`. It runs each submission with a read-only workspace
+and no network. Inspect the verifier stdout in case details for the
+first mismatch in each group. On timeout, Frontier grades the unfinished
+workspace for diagnosis before cleanup. Use `qsieve results -r RUN_ID -v`
+to see the group results. The timeout still scores zero on the leaderboard.
+
 ## Assumptions & non-goals (v1)
 
 - Local-first: Ollama and OpenCode on the same machine. The UI/API is
