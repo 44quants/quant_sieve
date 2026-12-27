@@ -15,6 +15,7 @@ from qsieve.config import Config, ConfigError
 from qsieve.db import DB
 from qsieve.engine import removal
 from qsieve.engine.engines import Engines
+from qsieve.engine.export import _error
 
 A, B, C = (f"sha256-{c * 8}" for c in "abc")
 
@@ -124,7 +125,9 @@ def test_export_holds_everything(home, ollama):
     d = json.loads(files["results.json"])
     assert d["runs"][0]["cases"][0]["response"] == "a ``` fence" and d["notes"][0]["note"] == "a remark"
     assert next(csv.DictReader(io.StringIO(files["results.csv"])))["score"] == "50.0"
-    assert "````\na ``` fence\n````" in files["report.md"] and "2+2?" in files["report.md"]
+    assert "````\na ``` fence\n````" in files["answers.md"] and "2+2?" in files["answers.md"]
+    assert files["report.md"].startswith("# gone:1b") and "Solved 0 of 1 question" in files["report.md"]
+    assert _error("x {'error': {'message': 'too long', 'n': 1}}") == "too long"
     assert app.get("/api/models/nobody:1b/export").status_code == 404
 
 

@@ -493,7 +493,7 @@ def export(
     model: str = typer.Argument(..., help="model name, as on the leaderboard"),
     out: Path = typer.Option(None, "--out", "-o", help="folder; default: exports/ in the data directory"),
 ):
-    """Save all results of one model as a zip: report.md, results.csv, results.json."""
+    """Save all results of one model as a zip: report.md, answers.md, results.csv, results.json."""
     cfg, db, tests, *_ = _ctx()
     want = registry_name(model)
     names = sorted(n for n in db.names_kept() if registry_name(n) == want)

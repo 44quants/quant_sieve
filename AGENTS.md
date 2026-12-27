@@ -121,7 +121,7 @@ curl -H "$H" :8399/api/models            # + shared_with (blob sharing) + 'missi
                                        #   under names no longer in ollama — renamed/deleted)
 curl -H "$H" -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
 curl -H "$H" :8399/api/models/<name>/removal   # what a delete would remove and what stays
-curl -H "$H" -OJ :8399/api/models/<name>/export  # all its results: report.md, results.csv, results.json
+curl -H "$H" -OJ :8399/api/models/<name>/export  # all its results: report.md, answers.md, results.csv, results.json
 curl -H "$H" -X DELETE ":8399/api/models/<name>?export=true&files=true"
                                        # for good: ollama tags or the [[servers]] entry + model
                                        # files, and all results. Only when the user asks for it.

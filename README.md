@@ -344,9 +344,11 @@ to see the group results. The timeout still scores zero on the leaderboard.
 ## Exporting and deleting a model
 
 **export** on a model's page (or `qsieve export <model>`) gives a zip with
-`report.md` (scores, every question with its answer), `results.csv` (one row
-per case) and `results.json` (everything: all runs, thinking texts,
-transcripts, notes).
+`report.md` (a one-page summary: place, strengths and weaknesses against the
+other models, speed, what it did not solve), `answers.md` (every question with
+its answer), `results.csv` (one row per case) and `results.json` (everything:
+all runs, thinking texts, transcripts, notes). The report compares with the
+models present at that moment, so to delete several, export them all first.
 
 **Delete** on the Launch page or the model's page (or `qsieve delete <model>`)
 shows first what will go and what stays, and asks whether to export. Then it

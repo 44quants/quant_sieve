@@ -279,7 +279,7 @@ async function deleteModel(name) {
       p.config_entry && !p.files.length ? el("p", { class: "dim small" },
         "QuantSieve does not know where its model file is, so that stays on the disk. ",
         el("code", null, "files = [\"…\"]"), " in its config.toml entry would tell.") : null,
-      some && !p.busy ? el("p", null, "Export the results first? You get a zip with a readable report, a table and all raw data.") : null,
+      some && !p.busy ? el("p", null, "Export the results first? You get a zip with a one-page report, all answers, a table and the raw data.") : null,
       foot);
     cancel.focus();
     card.onclose = () => resolve(gone);
@@ -1509,7 +1509,7 @@ async function viewModel(name) {
     el("a", { class: "btn", href: "#/?orient=v&models=" + encodeURIComponent(name) }, "all tests"),
     el("button", { type: "button", onclick: () => notesModal(name) }, "notes"),
     el("a", { class: "btn", href: `/api/models/${encodeURIComponent(name)}/export`, download: "",
-      "data-tip": "all results of this model as a zip: a readable report, a table, all raw data" }, "export"),
+      "data-tip": "all results of this model as a zip: a one-page report, all answers, a table, the raw data" }, "export"),
     el("button", { type: "button", class: "danger",
       onclick: async () => { if (await deleteModel(name)) location.hash = "#/"; } }, "delete"),
     el("a", { class: "btn primary", href: "#/launch?models=" + encodeURIComponent(name) }, "run tests")));

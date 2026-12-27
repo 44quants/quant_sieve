@@ -393,7 +393,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "delete_model": [
                     "Only when the user asks for it: this removes the model from ollama or config.toml, its files from disk, and all its results",
                     "GET /api/models/<name>/removal — exactly what would go and what stays; changes nothing",
-                    "GET /api/models/<name>/export — all results of the model as a zip (report.md, results.csv, results.json)",
+                    "GET /api/models/<name>/export — all results of the model as a zip (report.md, answers.md, results.csv, results.json)",
                     "DELETE /api/models/<name>?export=true|false&files=true|false — export=true (default) saves that zip to <home>/exports first; files=false keeps the model files of a [[servers]] entry",
                 ],
                 "judge_pending": [
@@ -884,7 +884,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/models/{name:path}/export")
     def export_results(name: str):
-        """All results of one model as a zip: report.md, results.csv, results.json."""
+        """All results of one model as a zip: report.md, answers.md, results.csv, results.json."""
         if not _model_ok(name):
             raise HTTPException(400, "invalid model name")
         want = registry_name(name)
