@@ -755,6 +755,36 @@ async function refreshReviewBadge() {
   } catch {}
 }
 
+// Runs and Speedtest carry a dot while something runs (pulsing) or only waits
+// (steady). Runs from the CLI live in another process and send no events here,
+// so this is polled too.
+let _liveGen = 0;
+async function refreshLiveNav() {
+  const gen = ++_liveGen;
+  let running = null, queued = 0;
+  try {
+    const { runs } = await api.get("/api/runs?limit=100");
+    running = runs.find(r => r.status === "running");
+    queued = runs.filter(r => r.status === "queued").length;
+  } catch {}                                // no answer: claim nothing
+  if (gen !== _liveGen) return;             // a newer answer is on its way
+  const state = running ? "running" : queued ? "queued" : null;
+  const text = [running && `running: ${running.model}, ${running.n_done} of ${running.n_cases} done`,
+    queued && `${plural(queued, "run")} waiting`].filter(Boolean).join(" · ");
+  $$("nav .nav-live").forEach(n => {
+    const count = running && n.parentElement.dataset.nav === "runs";
+    n.className = "nav-live " + (state || "hidden");
+    n.title = text;
+    n.setAttribute("aria-label", text);
+    if (!n.firstChild) n.append(el("span", {}, "●"), el("span", {}));
+    n.firstChild.className = "run-dot " + (state || "");
+    n.lastChild.textContent = count ? ` ${running.n_done}/${running.n_cases}` : "";
+  });
+}
+busListeners.add(ev => {
+  if (["run_start", "case_done", "run_done", "resync"].includes(ev.type)) refreshLiveNav();
+});
+
 // The label in the corner, and the panel behind it: what runs, on what, and
 // what the numbers in the label stand for.
 let _engines = null;
@@ -4277,6 +4307,7 @@ const routes = [
 let routeGen = 0;
 async function route() {
   const gen = ++routeGen;
+  refreshLiveNav();                         // on entry, and right after a launch
   if (routeCleanup) { try { routeCleanup(); } catch {} routeCleanup = null; }
   const h = location.hash || "#/";
   for (const [re, fn] of routes) {
@@ -4320,6 +4351,7 @@ window.addEventListener("hashchange", () => {
   checkEngines();
   // servers start and stop outside this page too, so keep the label current
   setInterval(() => { if (!document.hidden) checkEngines(); }, 15000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkEngines(); });
+  setInterval(() => { if (!document.hidden) refreshLiveNav(); }, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { checkEngines(); refreshLiveNav(); } });
   route();
 })();
