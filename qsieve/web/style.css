@@ -60,6 +60,8 @@ nav a {
 nav a:hover { color: var(--fg); background: var(--bg3); }
 nav a.active { color: var(--accent); background: var(--bg3); }
 .nav-right { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--dim); flex-shrink: 0; padding-left: 10px; }
+button.nav-right { background: none; border: 0; border-radius: 8px; padding: 6px 8px; cursor: pointer; }
+button.nav-right:hover, button.nav-right[aria-expanded="true"] { background: var(--bg3); color: var(--fg); }
 .nav-right.ok::before { content: "● "; color: var(--green); }
 .nav-right.down::before { content: "● "; color: var(--red); }
 .badge {
@@ -104,6 +106,33 @@ main { flex: 1; width: 100%; max-width: 1280px; margin: 0 auto; padding: 14px 10
   white-space: nowrap; pointer-events: none;
   box-shadow: 0 6px 18px rgba(0,0,0,.55), inset 0 1px 0 rgba(94,234,212,.12);
 }
+
+/* ---------- what is running: the panel behind the label in the nav ---------- */
+#engine-panel {
+  position: fixed; z-index: 94; top: 54px; right: 8px;
+  width: min(430px, calc(100vw - 16px)); max-height: calc(100vh - 66px); overflow-y: auto;
+  background: var(--bg2); border: 1px solid var(--line2); border-radius: var(--r);
+  padding: 4px 14px 10px; box-shadow: 0 14px 40px rgba(0,0,0,.6);
+  overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--line2) transparent;
+}
+.ep-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 12px 0 5px; font-size: 12.5px; }
+.ep-head span { color: var(--dim); font-size: 11.5px; }
+.ep-note, .ep-idle { color: var(--fg2); font-size: 12px; margin-bottom: 5px; }
+.ep-run { display: block; background: var(--bg3); border: 1px solid var(--line2); border-radius: 8px; padding: 8px 10px; color: inherit; text-decoration: none; }
+.ep-run:hover { border-color: var(--accent); }
+.ep-row { display: flex; gap: 8px; align-items: baseline; padding: 4px 0; border-top: 1px solid var(--line); }
+.ep-dot { color: var(--line2); font-size: 10px; }
+.ep-row.ready .ep-dot, .ep-row.ready .ep-state { color: var(--green); }
+.ep-row.loading .ep-dot, .ep-row.loading .ep-state { color: var(--yellow); }
+.ep-main { flex: 1; min-width: 0; }
+.ep-name { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.ep-sub { color: var(--fg2); font-size: 11.5px; }
+.ep-state { color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+.ep-split { display: flex; justify-content: space-between; gap: 10px; }
+.ep-gpu { padding: 2px 0 4px; }
+.ep-bar { height: 4px; border-radius: 2px; background: var(--line); margin: 4px 0; overflow: hidden; }
+.ep-bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.ep-foot { display: block; margin-top: 10px; font-size: 12px; color: var(--accent); text-decoration: none; }
 
 /* ---------- sticky footer ---------- */
 #app-footer {

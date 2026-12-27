@@ -177,16 +177,13 @@ document.addEventListener("mouseover", e => {
   if (t === _tipFor) return;
   _tipFor = t;
   if (!t) { _tip.classList.add("hidden"); return; }
-  placeTip(t);
-});
-function placeTip(t) {
   _tip.textContent = t.dataset.tip;
   _tip.classList.remove("hidden");
   const r = t.getBoundingClientRect(), w = _tip.offsetWidth;
   _tip.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + "px";
   const above = r.top - _tip.offsetHeight - 7;
   _tip.style.top = (above > 4 ? above : r.bottom + 7) + "px";
-}
+});
 // a tip that follows the pointer, for things drawn on a canvas; null hides it
 function showTipAt(text, x, y) {
   _tip.classList.toggle("hidden", !text);
@@ -758,6 +755,9 @@ async function refreshReviewBadge() {
   } catch {}
 }
 
+// The label in the corner, and the panel behind it: what runs, on what, and
+// what the numbers in the label stand for.
+let _engines = null;
 async function checkEngines() {
   const n = $("#engine-status");
   try {
@@ -768,15 +768,102 @@ async function checkEngines() {
     if (servers.length) parts.push(`servers ${servers.length}`);
     n.textContent = parts.join(" · ");
     n.className = "nav-right " + (ollama.up || up.length ? "ok" : "down");
-    const running = [...up.map(m => `${m.engine}: ${m.name} ${SERVER_STATE[m.state][0]}`),
-      ...(ollama.loaded || []).map(m => `ollama: ${m} running`)];
-    n.dataset.tip = running.join(" · ") || "no model is running now";
-    if (_tipFor === n) placeTip(n); // the pointer is on it: show the news now
+    _engines = { servers, ollama, own: models.filter(m => m.engine === "ollama") };
   } catch {
+    _engines = null;
     n.textContent = "daemon unreachable";
     n.className = "nav-right down";
   }
 }
+
+const enginePanel = (() => {
+  const btn = $("#engine-status");
+  const box = el("div", { id: "engine-panel", class: "hidden", role: "dialog", "aria-label": "Engines and models" });
+  document.body.append(box);
+  let pinned = false, timer = null, tick = null, now = null, nowAt = 0;
+  const open = () => !box.classList.contains("hidden");
+  const gb = x => x ? `${x >= 100 ? Math.round(x) : x} GB` : "";
+  const ctx = n => n ? `${Math.round(n / 1024)}k context` : "";
+  const facts = (...xs) => xs.filter(Boolean).join(" · ");
+  const row = (state, name, sub, right) => el("div", { class: "ep-row " + state },
+    el("span", { class: "ep-dot" }, "●"),
+    el("div", { class: "ep-main" }, el("div", { class: "ep-name" }, name), el("div", { class: "ep-sub" }, sub)),
+    el("span", { class: "ep-state" }, right));
+  const head = (title, note) => el("div", { class: "ep-head" }, el("b", null, title), el("span", null, note));
+
+  function runCard() {
+    const r = now?.run;
+    if (!r) return el("div", { class: "ep-idle" }, "No test is running. A test starts the model it needs by itself.");
+    const s = r.started_at ? (Date.now() - new Date(r.started_at)) / 1000 - r.done_s : null;
+    return el("a", { class: "ep-run", href: "#/run/" + r.id, onclick: () => close() },
+      el("div", { class: "ep-name" }, el("span", { class: "live-dot" }, "● "), r.model),
+      el("div", { class: "ep-sub" }, r.case_id ? `${r.test_id} / ${r.case_id}` : "loading the model"),
+      r.case_id && s != null ? el("div", { class: "ep-bar" }, el("i", {
+        style: `width:${r.limit_s ? Math.min(100, s / r.limit_s * 100) : 0}%` })) : null,
+      el("div", { class: "ep-sub ep-split" },
+        el("span", null, s == null || !r.case_id ? "" : fmtDur(s) + (r.limit_s ? ` of at most ${fmtDur(r.limit_s)}` : "")),
+        el("span", null, `${r.n_done} of ${r.n_cases} done`)));
+  }
+  function paint() {
+    if (!_engines) { box.replaceChildren(el("div", { class: "ep-idle" }, "The QuantSieve server does not answer.")); return; }
+    const { servers, ollama, own } = _engines, scroll = box.scrollTop;
+    const held = Object.fromEntries((now?.loaded || []).map(m => [m.name, m]));
+    const isUp = m => m.state === "ready" || m.state === "loading";
+    const hosts = new Set(servers.map(m => m.url));
+    const mine = own.slice().sort((a, b) => !!held[b.name] - !!held[a.name] || b.size_gb - a.size_gb);
+    const kids = now ? [head("Running test"), runCard()] : [];
+    if (now?.gpus?.length) kids.push(head("Graphics cards"), ...now.gpus.map(g => el("div", { class: "ep-gpu" },
+      el("div", { class: "ep-sub ep-split" }, el("span", null, `${g.index} · ${g.name}`),
+        el("span", null, `${g.used_gb} of ${g.total_gb} GB · ${g.busy_pct}% busy · ${g.temp_c} °C · ${g.watts} W`)),
+      el("div", { class: "ep-bar" }, el("i", { style: `width:${g.used_gb / g.total_gb * 100}%` })))));
+    kids.push(head(`Ollama${now?.ollama_version ? " " + now.ollama_version : ""}`,
+      ollama.up ? plural(own.length, "model") : "does not answer"));
+    kids.push(...mine.map(m => { const l = held[m.name];
+      return row(l ? "ready" : "", m.name, facts(m.parameter_size, m.quant, gb(m.size_gb),
+        l && ctx(l.context_length)), l ? `running, ${gb(l.vram_gb)} on GPU` : "on disk"); }));
+    if (servers.length) {
+      kids.push(head("Servers", `${plural(servers.length, "model")} from config.toml`),
+        el("div", { class: "ep-note" }, "Models outside Ollama, one entry each, run by engines like Basalt or llama.cpp. "
+          + (servers.length > 1 && hosts.size === 1
+            ? `All use ${servers[0].url.replace(/^https?:\/\//, "")}, so only one can run at a time.` : "")),
+        ...servers.slice().sort((a, b) => isUp(b) - isUp(a)).map(m => row(isUp(m) ? m.state : "", m.name,
+          facts(m.engine, m.quant, gb(m.size_gb), ctx(m.context_length), hosts.size > 1 && m.url.replace(/^https?:\/\//, "")),
+          serverState(m)[0])));
+    }
+    kids.push(el("a", { class: "ep-foot", href: "#/launch", onclick: () => close() }, "Start a test or manage models →"));
+    box.replaceChildren(...kids);
+    box.scrollTop = scroll;
+  }
+  async function load() {
+    // an older server has no /api/now: the panel then shows the rest
+    const [, n] = await Promise.all([checkEngines(), api.get("/api/now").catch(() => null)]);
+    now = n; nowAt = Date.now();
+    if (open()) paint();
+  }
+  function show() {
+    clearTimeout(timer);
+    if (open()) return;
+    box.classList.remove("hidden");
+    btn.setAttribute("aria-expanded", "true");
+    paint(); load();
+    tick = setInterval(() => Date.now() - nowAt > 3000 ? load() : paint(), 1000);
+  }
+  function close() {
+    pinned = false;
+    clearTimeout(timer); clearInterval(tick);
+    box.classList.add("hidden");
+    btn.setAttribute("aria-expanded", "false");
+  }
+  // the mouse opens it, and may cross the gap to the panel; a click keeps it open
+  for (const n of [btn, box]) {
+    n.addEventListener("pointerenter", e => { if (e.pointerType === "mouse") { clearTimeout(timer); timer = setTimeout(show, open() ? 0 : 120); } });
+    n.addEventListener("pointerleave", () => { clearTimeout(timer); if (!pinned) timer = setTimeout(close, 250); });
+  }
+  btn.addEventListener("click", () => { if (pinned) close(); else { show(); pinned = true; } });
+  document.addEventListener("pointerdown", e => { if (open() && !box.contains(e.target) && !btn.contains(e.target)) close(); });
+  document.addEventListener("keydown", e => { if (e.key === "Escape" && open()) close(); });
+  return { close };
+})();
 
 // ================================================================ VIEWS
 
@@ -4234,6 +4321,5 @@ window.addEventListener("hashchange", () => {
   // servers start and stop outside this page too, so keep the label current
   setInterval(() => { if (!document.hidden) checkEngines(); }, 15000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) checkEngines(); });
-  $("#engine-status").addEventListener("mouseenter", checkEngines);
   route();
 })();

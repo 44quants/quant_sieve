@@ -40,6 +40,15 @@ def holders(min_mib: int = 1000) -> list[dict[str, Any]]:
     return [p for p in by_pid.values() if p["mib"] >= min_mib]
 
 
+def cards() -> list[dict[str, Any]]:
+    """Each GPU at this moment."""
+    return [{"index": int(_num(r[0])), "name": r[1].replace("NVIDIA ", "").replace("GeForce ", ""),
+             "used_gb": round(_num(r[2]) / 1024, 1), "total_gb": round(_num(r[3]) / 1024),
+             "busy_pct": round(_num(r[4])), "temp_c": round(_num(r[5])), "watts": round(_num(r[6]))}
+            for r in _smi("--query-gpu=index,name,memory.used,memory.total,utilization.gpu,"
+                          "temperature.gpu,power.draw") if len(r) == 7]
+
+
 def is_ollama(holder: dict[str, Any]) -> bool:
     return "ollama" in holder["name"]
 

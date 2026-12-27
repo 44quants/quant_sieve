@@ -419,3 +419,12 @@ def test_regrade_keeps_verdicts_and_skips_changed_questions(tmp_path):
     assert {c["score_auto"] for c in db.get_cases(rid)} == {0}      # a preview saves nothing
     regrade(db, tests, write=True)
     assert [(c["score_auto"], c["score_human"]) for c in db.get_cases(rid)] == [(100, None), (100, 40), (0, None)]
+
+
+def test_now_names_the_running_case(app, monkeypatch):
+    from qsieve.engine import gpu
+    monkeypatch.setattr(gpu, "_smi", lambda q: [["0", "NVIDIA GeForce RTX 3090", "12288", "24576", "50", "60", "200.4"]])
+    d = app.get("/api/now").json()
+    assert d["run"] is None
+    assert d["gpus"] == [{"index": 0, "name": "RTX 3090", "used_gb": 12.0, "total_gb": 24,
+                          "busy_pct": 50, "temp_c": 60, "watts": 200}]

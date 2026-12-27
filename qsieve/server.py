@@ -34,7 +34,7 @@ from . import __version__
 from .config import (
     Config, ConfigError, config_stamp, ensure_token, get_config, load_config)
 from .db import DB
-from .engine import removal
+from .engine import gpu, removal
 from .engine.aliases import registry_name
 from .engine.engines import EngineError, runnable
 from .engine.export import export_model, save_export
@@ -728,6 +728,39 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             s["runnable"] = runnable(s)
             s["hidden_by"] = "ollama has a model with this name" if s["name"] in names else ""
         return {"models": rows + servers, "missing": missing, "ollama": ollama}
+
+    @app.get("/api/now")
+    def now():
+        """What this machine is doing: the running case, the GPUs, what ollama holds."""
+        out: dict[str, Any] = {"run": None, "gpus": gpu.cards(), "loaded": [], "ollama_version": ""}
+        with contextlib.suppress(Exception):
+            out["loaded"] = [{
+                "name": registry_name(re.sub(r"-qs\d+k:", ":", m.get("name") or "")),
+                "vram_gb": round((m.get("size_vram") or 0) / 1e9, 1),
+                "size_gb": round((m.get("size") or 0) / 1e9, 1),
+                "context_length": m.get("context_length"),
+            } for m in state.ollama.ps_detail()]
+            out["ollama_version"] = state.ollama.version()
+        run = next((r for r in state.db.list_runs(50) if r["status"] == "running"), None)
+        if run:
+            cases = state.db.get_cases(run["id"])
+            c = next((c for c in cases if c["status"] == "running"), None)
+            out["run"] = {
+                "id": run["id"], "model": registry_name(run["model"]), "started_at": run["started_at"],
+                "n_done": run["n_done"], "n_cases": run["n_cases"],
+                # a case has no start time of its own; the finished ones before it tell
+                "done_s": sum(x["duration_ms"] or 0 for x in cases) / 1000,
+                "test_id": c["test_id"] if c else None, "case_id": c["case_id"] if c else None,
+                "limit_s": None,
+            }
+            spec = state.tests.get(c["test_id"]) if c else None
+            case = next((x for x in spec.cases if x.id == c["case_id"]), None) if spec else None
+            if case:
+                opts = {**spec.defaults, **{k: v for k, v in json.loads(run["options_json"] or "{}").items()
+                                            if v is not None}}
+                out["run"]["limit_s"] = case.timeout_s or int(opts.get("timeout_s") or (
+                    cfg.opencode_timeout_s if spec.runner == "opencode" else cfg.default_timeout_s))
+        return out
 
     # ---- model notes: free remarks + the gathered human-review feed
 

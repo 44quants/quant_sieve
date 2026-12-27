@@ -231,6 +231,8 @@ qsieve serve [--port 8399]
   `1`–`9` and `0` for 10–100, `Enter` to save & advance.
 - **Speedtest** — lap times over the same tests, live runs on the track,
   and replays that race several models.
+- **The label in the top right corner** — hover or click it for the running
+  test, the graphics cards, and every Ollama model and server with its state.
 
 ## Test format
 
