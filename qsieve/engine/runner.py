@@ -23,7 +23,7 @@ from .engines import Engines
 from .gpu import Telemetry
 from .graders import GradeContext, grade
 from .ollama import hardware_string
-from .opencode_runner import materialize_workspace, run_agentic_case
+from .opencode_runner import materialize_workspace, run_agentic_case, time_note
 from .runlock import RunLock
 from .stream import ChatResult, EngineError
 
@@ -335,6 +335,8 @@ class Runner:
                 rng = random.Random(f"{job.options.get('seed', 42)}:{spec.id}:{case.id}")
                 params = sample_params(case.params, rng)
                 prompt = render_prompt(case.prompt, params)
+                if spec.runner == "opencode":
+                    prompt += time_note(self._agent_seconds(case, opts))
                 self.bus.publish(
                     {"type": "case_start", "run_id": run_id, "test_id": spec.id,
                      "case_id": case.id, "index": i, "total": len(spec.cases)}
@@ -477,6 +479,9 @@ class Runner:
 
     # ---------------------------------------------------------- helpers
 
+    def _agent_seconds(self, case, opts) -> int:
+        return case.timeout_s or int(opts.get("timeout_s", self.cfg.opencode_timeout_s))
+
     def _run_opencode(self, spec, case, prompt, model, opts, _delta, _abort):
         if not sandbox.available() and not self.cfg.allow_unsandboxed:
             return ChatResult(error=sandbox.MISSING), None, None
@@ -498,7 +503,7 @@ class Runner:
             endpoint=endpoint,
             prompt=prompt,
             workdir=workdir,
-            timeout_s=case.timeout_s or int(opts.get("timeout_s", self.cfg.opencode_timeout_s)),
+            timeout_s=self._agent_seconds(case, opts),
             on_delta=_delta,
             abort=_abort,
         )

@@ -148,7 +148,8 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
   same sandbox without network. Without bwrap both refuse to run, unless
   `allow_unsandboxed` is set.
 - `timeout_s` limits the whole answer in wall-clock time, not the pause
-  between tokens.
+  between tokens. Agents are told their limit: `time_note()` in
+  `engine/opencode_runner.py` is added to every agentic prompt.
 - `engine/stream.py` stops an answer that repeats itself (`LOOP_*`, zlib
   ratio of the last 12,000 characters) with `done_reason="loop"`; it is
   graded as usual, not an error. Agentic runs are not watched.

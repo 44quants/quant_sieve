@@ -325,9 +325,9 @@ uv run qsieve run -t agentic-frontier -m qwen3.8-256k:27b -m qwen4-256k:35b-a3b-
 | `derivations` | Minimum-cost parsing and multiplicities with nullable symbols and cycles |
 | `time-map` | Immutable range edits, overlapping copies and three-way conflict tracking |
 
-Frontier v2 allows 25 minutes for `time-map` and 15 minutes each for the
-other tasks. To refresh just that case after a v1 run, use
-`uv run qsieve run -t agentic-frontier -c time-map -m qwen3.8-256k:27b`.
+Frontier v3 allows 60 minutes for `kiln`, 25 for `time-map` and 15 each for
+the other two. The agent is told its limit. To refresh just one case after an older run, use
+`uv run qsieve run -t agentic-frontier -c kiln -m qwen3.8-256k:27b`.
 
 Each task earns 20 points per fully correct group. The suite score is the
 mean of all four tasks. The verifier uses fixed inputs (generator seed

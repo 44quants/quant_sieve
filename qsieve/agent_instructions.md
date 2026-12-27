@@ -121,6 +121,8 @@ cases:
 
 - The workspace is a temp dir — agents get a clean room, results are discarded.
 - The verifier runs AFTER the agent finishes, with cwd = the workspace.
+- Do not write a time limit into the prompt: the runner adds the case's
+  `timeout_s` to every OpenCode task, and that an unfinished session scores 0.
 - For OpenCode, a top-level verify_script grader may set `diagnose_timeout: true`
   to also inspect unfinished work after an agent timeout. This adds verifier
   runtime (set its own timeout_s) and stores progress in grader details.

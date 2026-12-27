@@ -177,13 +177,16 @@ document.addEventListener("mouseover", e => {
   if (t === _tipFor) return;
   _tipFor = t;
   if (!t) { _tip.classList.add("hidden"); return; }
+  placeTip(t);
+});
+function placeTip(t) {
   _tip.textContent = t.dataset.tip;
   _tip.classList.remove("hidden");
   const r = t.getBoundingClientRect(), w = _tip.offsetWidth;
   _tip.style.left = Math.max(6, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 6)) + "px";
   const above = r.top - _tip.offsetHeight - 7;
   _tip.style.top = (above > 4 ? above : r.bottom + 7) + "px";
-});
+}
 // a tip that follows the pointer, for things drawn on a canvas; null hides it
 function showTipAt(text, x, y) {
   _tip.classList.toggle("hidden", !text);
@@ -767,6 +770,7 @@ async function checkEngines() {
     n.className = "nav-right " + (ollama.up || up.length ? "ok" : "down");
     n.dataset.tip = up.length ? up.map(m => `${m.engine}: ${m.name} ${SERVER_STATE[m.state][0]}`).join(" · ")
       : servers.length ? "models per engine; no server is running now" : "models in ollama";
+    if (_tipFor === n) placeTip(n); // the pointer is on it: show the news now
   } catch {
     n.textContent = "daemon unreachable";
     n.className = "nav-right down";
@@ -4226,5 +4230,9 @@ window.addEventListener("hashchange", () => {
   }
   connectBus();
   checkEngines();
+  // servers start and stop outside this page too, so keep the label current
+  setInterval(() => { if (!document.hidden) checkEngines(); }, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) checkEngines(); });
+  $("#engine-status").addEventListener("mouseenter", checkEngines);
   route();
 })();

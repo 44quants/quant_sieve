@@ -7,11 +7,12 @@ description: >
 category: agentic/coding
 labels: {origin: ai, domain: agentic, lang: en}
 tags: [agentic, python, algorithms, hard]
-version: 2
+version: 3
 runner: opencode
 defaults: {temperature: 0, seed: 42, timeout_s: 900}
 cases:
   - id: kiln
+    timeout_s: 3600
     prompt: |
       Read IO.md. Build an exact kiln scheduler in solve.py.
       Instance = [switch, jobs]. Jobs are indexed from 0. Each job is

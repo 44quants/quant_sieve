@@ -54,6 +54,11 @@ def test_agent_timeout_options(tmp_path, monkeypatch, override, expected):
     assert execute.call_args.kwargs["timeout_s"] == expected
 
 
+def test_agent_is_told_its_time():
+    assert "Time limit: 60 minutes in total" in opencode_runner.time_note(3600)
+    assert "Time limit: 90 seconds in total" in opencode_runner.time_note(90)
+
+
 @pytest.mark.parametrize("error", ["aborted", "timeout after 1s", "opencode exited 1"])
 @pytest.mark.parametrize("diagnose", [True, False])
 def test_failed_agent_workspace_removed(tmp_path, error, diagnose):
@@ -68,7 +73,7 @@ def test_failed_agent_workspace_removed(tmp_path, error, diagnose):
         "command": "test -f partial && echo SCORE=0.8",
     })
     (workdir / "partial").touch()
-    case = SimpleNamespace(id="task", params=[], prompt="task", grader=grader)
+    case = SimpleNamespace(id="task", params=[], prompt="task", grader=grader, timeout_s=None)
     spec = SimpleNamespace(id="suite", runner="opencode", defaults={}, cases=[case],
                            base_dir=tmp_path)
     harness.order_by_ctx = lambda specs, *_: specs

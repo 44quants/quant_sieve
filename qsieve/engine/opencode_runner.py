@@ -40,7 +40,8 @@ def _write_opencode_config(workdir: Path, endpoint: dict[str, Any]) -> None:
     if ctx >= 32768:
         # opencode shortens a long session before it hits this window. Its own
         # instructions need 11k tokens; told of a smaller one it only shortens.
-        entry["limit"] = {"context": ctx, "output": min(32768, ctx // 4)}
+        # The output limit also counts thinking: at 32k, Qwen was cut mid-thought.
+        entry["limit"] = {"context": ctx, "output": min(65536, ctx // 4)}
     cfg = {
         "$schema": "https://opencode.ai/config.json",
         "provider": {
@@ -94,6 +95,17 @@ def _count(chat: ChatResult, tokens: dict[str, Any]) -> None:
                           + (cache.get("read") or 0))
     chat.eval_tokens = ((chat.eval_tokens or 0) + (tokens.get("output") or 0)
                         + (tokens.get("reasoning") or 0))
+
+
+def time_note(seconds: int) -> str:
+    """What an agent is told about its time. Without it, a model with a working
+    solution keeps testing until the limit and scores 0. No clock time in here:
+    the same task must stay the same text in every run."""
+    limit = f"{seconds // 60} minutes" if seconds >= 120 else f"{seconds} seconds"
+    return (f"\n\nTime limit: {limit} in total, starting now, including your thinking and every "
+            "command you run. The shell command `date` shows the time. If you are still working "
+            "at the limit, the result is 0, even if your files are correct. Finish as soon as "
+            "the task is solved and checked; faster is better.\n")
 
 
 def run_agentic_case(
