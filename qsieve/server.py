@@ -673,9 +673,11 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     def list_models():
         state.reload_servers()
         servers = state.engines.server_rows()
-        ollama = {"name": "ollama", "url": cfg.ollama_url, "up": True, "error": ""}
+        ollama = {"name": "ollama", "url": cfg.ollama_url, "up": True, "error": "", "loaded": []}
         try:
             models = state.ollama.list_models()
+            # agentic runs load a variant of the model; show the name people know
+            ollama["loaded"] = sorted({registry_name(re.sub(r"-qs\d+k:", ":", m)) for m in state.ollama.ps()})
         except Exception as e:
             ollama.update(up=False, error=str(e) or type(e).__name__)
             models = []

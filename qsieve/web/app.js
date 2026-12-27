@@ -768,8 +768,9 @@ async function checkEngines() {
     if (servers.length) parts.push(`servers ${servers.length}`);
     n.textContent = parts.join(" · ");
     n.className = "nav-right " + (ollama.up || up.length ? "ok" : "down");
-    n.dataset.tip = up.length ? up.map(m => `${m.engine}: ${m.name} ${SERVER_STATE[m.state][0]}`).join(" · ")
-      : servers.length ? "models per engine; no server is running now" : "models in ollama";
+    const running = [...up.map(m => `${m.engine}: ${m.name} ${SERVER_STATE[m.state][0]}`),
+      ...(ollama.loaded || []).map(m => `ollama: ${m} running`)];
+    n.dataset.tip = running.join(" · ") || "no model is running now";
     if (_tipFor === n) placeTip(n); // the pointer is on it: show the news now
   } catch {
     n.textContent = "daemon unreachable";
