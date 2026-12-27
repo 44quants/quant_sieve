@@ -1,12 +1,12 @@
 ---
 name: quantsieve
-description: Drive QuantSieve, a benchmark harness for small local LLMs — author YAML tests, run model benchmarks, judge the review queue, manage models. Use when asked to benchmark/compare local models, write a qsieve test, run a test suite, review or judge flagged cases, or pull/manage ollama models. Triggers: "benchmark X", "write a test for qsieve", quantsieve, qsieve, "compare models", review queue, "score this model", leaderboard.
+description: Drive QuantSieve, a benchmark harness for local LLMs (ollama, llama.cpp, Basalt, any OpenAI-compatible server) — author YAML tests, run model benchmarks, judge the review queue, manage models. Use when asked to benchmark/compare local models, write a qsieve test, run a test suite, review or judge flagged cases, or pull/manage ollama models. Triggers: "benchmark X", "write a test for qsieve", quantsieve, qsieve, "compare models", review queue, "score this model", leaderboard.
 ---
 
 # QuantSieve — agent playbook
 
-QuantSieve evaluates small local LLMs (~3B–40B) via deterministic
-graders. Tests are plain YAML; runs serialize on the GPU; anything a
+QuantSieve evaluates local LLMs via deterministic graders. Models come
+from ollama or from `[[servers]]` in config.toml (`qsieve servers`). Tests are plain YAML; runs serialize on the GPU; anything a
 grader can't decide lands in a review queue. Server `qsieve serve`
 → :8399; SQLite `~/.local/share/quantsieve/qsieve.db`; machine manifest
 `GET /api/agent`.
@@ -63,7 +63,9 @@ prefix.
 ```bash
 curl -H "$H" :8399/api/models
 curl -H "$H" -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
-curl -H "$H" -X DELETE :8399/api/models/<name>    # archives benchmark data (restorable)
+curl -H "$H" :8399/api/models/<name>/removal      # what a delete would remove
+curl -H "$H" -X DELETE :8399/api/models/<name>    # model AND results, for good; only when the
+                                                  # user asks. Saves an export first (?export=false: not)
 ```
 
 ## Semantics that bite
@@ -96,8 +98,8 @@ curl -H "$H" -X DELETE :8399/api/models/<name>    # archives benchmark data (res
 
 - Runs serialize on a file lock: fire batches freely, they execute one at
   a time (`status: queued`).
-- **A run evicts every resident model at start** and owns the GPUs —
-  don't run interactive ollama concurrently (unloads it AND pollutes
+- **A run evicts every resident ollama model, stops other configured
+  servers** and owns the GPUs — don't use local models concurrently (unloads AND pollutes
   the timings being measured).
 - Benchmark on an idle daemon; a QuantFlow agent run on the same box
   will get evicted by a benchmark launch.

@@ -9,7 +9,7 @@ labels:
   origin: ai
   domain: linguistics
   lang: pl
-runner: ollama
+runner: chat
 version: 1
 defaults:
   temperature: 0.0
@@ -23,6 +23,7 @@ cases:
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
       kind: last_line
+      ends: true
       expected: zielonej trawy
   - id: narzednik-student
     prompt: |
@@ -30,6 +31,7 @@ cases:
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
       kind: last_line
+      ends: true
       pattern: "(z )?młodym studentem"
   - id: celownik-dom
     prompt: |
@@ -37,6 +39,7 @@ cases:
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
       kind: last_line
+      ends: true
       expected: staremu domowi
   - id: miejscownik-gora
     prompt: |
@@ -44,6 +47,7 @@ cases:
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza i bez pytajnika.
     grader:
       kind: last_line
+      ends: true
       pattern: "(o )?wysokiej górze"
   - id: liczba-mnoga
     prompt: |
@@ -51,6 +55,7 @@ cases:
       Odpowiedz WYŁĄCZNIE odmienioną formą, bez komentarza.
     grader:
       kind: last_line
+      ends: true
       expected: nowe krzesła
   - id: liczebnik-dwie
     prompt: |
@@ -58,5 +63,5 @@ cases:
       dziewczynami"? Odpowiedz WYŁĄCZNIE poprawnym pełnym wyrażeniem.
     grader:
       kind: regex
-      pattern: "dwiema dziewczynami"
+      pattern: "(dwiema|dwoma) dziewczynami"   # both are correct
       ignore_case: true

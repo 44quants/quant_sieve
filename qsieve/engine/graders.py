@@ -140,7 +140,8 @@ def _last_significant_line(response: str) -> str:
     lines = [l.strip() for l in response.strip().splitlines() if l.strip()]
     if not lines:
         return ""
-    last = lines[-1].strip().strip('`').strip()
+    # bold/italic/code marks are formatting, not part of the answer
+    last = re.sub(r"\*+|`+|(?<!\w)_+|_+(?!\w)", "", lines[-1]).strip()
     last = _ANSWER_PREFIX_RE.sub("", last)
     return last.strip().rstrip(".!?,;:»”’'\"").strip()
 
@@ -150,14 +151,17 @@ def _g_last_line(g: GraderSpec, response: str, ctx: GradeContext) -> GradeResult
     final line must be the answer (word or regex pattern)."""
     o = g.options
     got = _last_significant_line(response)
+    # `ends`: the line may lead up to the answer ("The plural is: cats").
+    # For tests of knowledge, where the wrapping is not what is measured.
+    lead = r"(?:.*[^\w])?" if o.get("ends") else ""
     if "pattern" in o:
         flags = re.IGNORECASE if o.get("ignore_case", True) else 0
-        ok = bool(re.fullmatch(str(o["pattern"]), got, flags))
+        ok = bool(re.fullmatch(f"{lead}(?:{o['pattern']})", got, flags))
         return GradeResult(score=1.0 if ok else 0.0,
                            detail={"expected_pattern": o["pattern"], "last_line": got, "match": ok})
     ic, st, nw = bool(o.get("ignore_case", True)), True, bool(o.get("normalize_ws", True))
     expected = str(o.get("expected", ""))
-    ok = _norm(got, ic, st, nw) == _norm(expected, ic, st, nw)
+    ok = bool(re.fullmatch(lead + re.escape(_norm(expected, ic, st, nw)), _norm(got, ic, st, nw)))
     return GradeResult(score=1.0 if ok else 0.0,
                        detail={"expected": expected, "last_line": got, "match": ok})
 

@@ -1,7 +1,7 @@
 # QuantSieve — agent test-authoring spec
 
 You are asked to write a benchmark test for **QuantSieve**, a harness that evaluates
-small local LLMs (3B–40B, run via Ollama or via OpenCode headless agents).
+local LLMs (prompt→response, or as agents in OpenCode headless).
 
 ## Output contract
 
@@ -16,7 +16,7 @@ id: en-logic-example        # REQUIRED. kebab-case, matches ^[a-z0-9][a-z0-9\-_.
 name: Human readable name
 description: What this test measures and why.
 category: logic             # REQUIRED. drives leaderboard grouping. Use a slash for
-                            # grouping: polish/grammar, english/logic, agentic/coding
+                            # grouping: polish/gramatyka, english/logic, agentic/coding
 tags: [english, reasoning]  # optional, freeform
 labels:                     # REQUIRED-ish — the leaderboard filters on these.
   origin: ai                #   ALWAYS include: ai (agent-authored) or human
@@ -25,7 +25,7 @@ labels:                     # REQUIRED-ish — the leaderboard filters on these.
                             #   instruction-following, agentic — or invent your own
   lang: en                  #   en | pl (omit for language-agnostic tests)
 version: 1                  # optional, default 1
-runner: ollama              # ollama (prompt→response) | opencode (agentic workspace)
+runner: chat                # chat (prompt→response) | opencode (agentic workspace)
 defaults:                   # optional — these are sane values
   temperature: 0.0
   seed: 42                  # seeds param sampling AND the model
@@ -61,7 +61,7 @@ in spirit and across repeats).
 | kind | use | key options |
 |---|---|---|
 | `exact` | whole response must equal `expected` after normalization | `expected`, `ignore_case` (1), `normalize_ws` (1), `strip` (1) |
-| `last_line` | model may reason first — only the LAST non-empty line is checked | `expected` OR `pattern` (regex, full-matched), `ignore_case` (1). Strips `answer:`/`odpowiedź:` prefixes and trailing punctuation |
+| `last_line` | model may reason first — only the LAST non-empty line is checked | `expected` OR `pattern` (regex, full-matched), `ignore_case` (1), `ends` (0: when 1, the line only has to END with the answer, e.g. "The plural is: cats"; use it when knowledge is tested, not brevity). Strips `answer:`/`odpowiedź:` prefixes, bold/italic marks and trailing punctuation |
 | `contains` | term presence; fraction of `terms` found = score | `terms` (list), `require_all` (0→fractional score, 1→all-or-nothing), `forbidden` (list → 0 if hit), `ignore_case` (1) |
 | `regex` | pattern found anywhere in response | `pattern`, `full` (0=search,1=fullmatch), `ignore_case` (1), `dotall` (0), `multiline` (0) |
 | `json` | response parses as JSON | `type` (object/array), `required` (keys), `fields` (key=expected-value) |
@@ -136,7 +136,7 @@ name: "Grid walk: invented moves"
 description: Follow invented movement rules on a grid. Closed-world reasoning.
 category: logic/spatial
 tags: [english, anti-contamination]
-runner: ollama
+runner: chat
 defaults: {temperature: 0.0, seed: 42, num_ctx: 8192, timeout_s: 900}
 cases:
   - id: zig-walk

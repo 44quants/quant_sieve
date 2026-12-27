@@ -21,11 +21,13 @@ from rich.text import Text
 from . import __version__
 from .config import ConfigError, ensure_token, get_config, rotate_token
 from .db import DB
-from .engine.aliases import registry_name, resolve_model
-from .engine.ollama import OllamaClient, hardware_string
+from .engine.aliases import registry_name
+from .engine.engines import EngineError, Engines
+from .engine import removal
+from .engine.export import export_model, mean_scores, save_export
 from .engine.runner import EventBus, RunJob, Runner
 from .engine.runlock import RunLock, RunLockError
-from .spec import load_all, load_test_file, match_tests
+from .spec import case_weights, load_all, load_test_file, match_tests
 
 app = typer.Typer(
     name="qsieve",
@@ -88,7 +90,7 @@ def token(rotate: bool = typer.Option(False, "--rotate", help="generate a NEW to
 @app.command()
 def run(
     test: list[str] = typer.Option(..., "--test", "-t", help="Test id or glob (repeatable, e.g. 'pl-*')"),
-    model: list[str] = typer.Option(..., "--model", "-m", help="Ollama model (repeatable)"),
+    model: list[str] = typer.Option(..., "--model", "-m", help="Model: an ollama tag or the name of a server in config.toml (repeatable)"),
     seed: int = typer.Option(42, "--seed"),
     temperature: Optional[float] = typer.Option(None, "--temperature"),
     num_ctx: Optional[int] = typer.Option(None, "--num-ctx"),
@@ -124,44 +126,24 @@ def run(
         specs = Runner.filter_cases(specs, only)
 
     bad = 0
-    shared_options = options
     for m in model:
-        options = shared_options.copy()  # launched_tag belongs to this model only
         lock = RunLock(cfg.home / "run.lock")
         try:
-            lock.acquire({"model": m, "test_ids": [t.id for t in specs], "via": "cli"})
+            lock.acquire({"model": m, "test_ids": [s.id for s in specs], "via": "cli"})
         except RunLockError as e:
             err_console.print(f"[red]{e}[/] — abort it or wait for it to finish")
             raise typer.Exit(1)
-        n_cases = sum(len(t.cases) for t in specs)
-        try:
-            meta = runner.client.show(m)
-        except Exception:
-            meta = {"name": m}
-        # same-weight tags are one model — results group under the registry
-        # name; the concrete tag drives inference + provenance
-        canon, run_tag = resolve_model(
-            cfg.ollama_url, m, {r["model"] for r in db.models_with_results()})
-        if run_tag != canon:
-            options["launched_tag"] = run_tag
+        run_id, ordered, job = runner.prepare(RunJob([s.id for s in specs], m, dict(options)))
+        canon = db.get_run(run_id)["model"]
         if canon != m:
             console.print(f"[dim]{m} → results group under {canon}"
-                          + (f" (running {run_tag})" if run_tag != m else "") + "[/]")
-        specs = runner.order_by_ctx(specs, run_tag, options)
-        run_id = db.create_run(
-            model=canon, test_ids=[t.id for t in specs], n_cases=n_cases,
-            seed=seed, options=options, model_meta=meta, hardware=hardware_string(),
-        )
-        for t in specs:
-            for c in t.cases:
-                db.add_case(run_id, t.id, c.id)
-
+                          + (f" (running {job.model})" if job.model != m else "") + "[/]")
         lock.describe(run_id=run_id)
         console.rule(f"[bold cyan]run {run_id}[/] — [magenta]{m}[/]")
         done = threading.Event()
         watcher = _cli_progress(bus, run_id, done)
         try:
-            runner.execute(run_id, specs, RunJob(test_ids=[t.id for t in specs], model=run_tag, options=options), lock=lock)
+            runner.execute(run_id, ordered, job, lock=lock)
         except KeyboardInterrupt:
             err_console.print(f"\n[red]aborted[/] run {run_id}")
             raise typer.Exit(130) from None
@@ -173,6 +155,8 @@ def run(
         bad += failed + (run["status"] != "completed")
         console.print(f"run [bold]{run_id}[/] → [{_status_color(run['status'])}]{run['status']}[/]"
                       + (f" · [red]{failed} without an answer[/]" if failed else ""))
+        if run["error"]:
+            err_console.print(f"[red]{escape(run['error'])}[/]")
     if bad:
         raise typer.Exit(2)     # so scripts can tell
 
@@ -312,8 +296,13 @@ def _fmt_until(iso: str) -> str:
     return "sticky"
 
 
-def _status_view(cfg, db, client) -> Group:
-    parts = []
+_STATE_COLOR = {"ready": "green", "loading": "yellow"}
+_STATE_TEXT = {"ready": "running", "loading": "loading", "down": "not running",
+               "other": "not running (this address serves another model)"}
+
+
+def _status_view(cfg, db, engines) -> Group:
+    parts, client = [], engines.ollama
     try:
         resident = client.ps_detail()
         if resident:
@@ -327,6 +316,10 @@ def _status_view(cfg, db, client) -> Group:
         parts.append(Text.from_markup(f"[bold]ollama[/] {cfg.ollama_url} — {desc}"))
     except Exception as e:
         parts.append(Text.from_markup(f"[red]ollama unreachable[/] at {cfg.ollama_url}: {e}"))
+    for name, st in engines.states(max_age=1).items():
+        c = engines.servers[name]
+        parts.append(Text.from_markup(f"[bold]{c.engine}[/] {c.base_url} — {name} "
+                                      f"[{_STATE_COLOR.get(st, 'dim')}]{_STATE_TEXT[st]}[/]"))
 
     runs = db.list_runs(50)
     active = [r for r in runs if r["status"] == "running"]
@@ -366,9 +359,9 @@ def status(
     watch: float = typer.Option(0, "--watch", "-w",
                                 help="Refresh every N seconds (Ctrl-C to stop)."),
 ):
-    """Live status: resident VRAM models, active/queued runs, current case."""
+    """Live status: loaded models, active/queued runs, current case."""
     cfg, db, *_ = _ctx()
-    client = OllamaClient(cfg.ollama_url)
+    client = Engines(cfg)
     if watch:
         with Live(_status_view(cfg, db, client), console=console,
                   refresh_per_second=4) as live:
@@ -386,54 +379,179 @@ def status(
 
 @app.command()
 def models():
-    """List Ollama models with size and quantization."""
+    """List the models of every engine with size and quantization."""
     cfg, db, *_ = _ctx()
-    client = OllamaClient(cfg.ollama_url)
+    engines = Engines(cfg)
+    ms = []
     try:
-        ms = client.list_models()
+        ms = engines.ollama.list_models()
     except Exception as e:
         err_console.print(f"[red]Ollama unreachable at {cfg.ollama_url}[/]: {e}")
-        raise typer.Exit(1)
+        if not engines.servers:
+            raise typer.Exit(1)
     tbl = Table(box=box.SIMPLE, header_style="bold")
-    for col in ("name", "size GB", "params", "quant", "family"):
-        tbl.add_column(col)
+    tbl.add_column("name", no_wrap=True)
+    for col in ("engine", "GB", "params", "quant", "state"):
+        tbl.add_column(col, no_wrap=True)
     for m in ms:
         d = m.get("details") or {}
-        tbl.add_row(m["name"], f"{(m.get('size') or 0) / 1e9:.1f}",
-                    d.get("parameter_size", ""), d.get("quantization_level", ""),
-                    d.get("family", ""))
+        tbl.add_row(m["name"], "ollama", f"{(m.get('size') or 0) / 1e9:.1f}",
+                    d.get("parameter_size", ""), d.get("quantization_level", ""), "")
+    rows = engines.server_rows()
+    for s in rows:
+        st = "on demand" if s["state"] in ("down", "other") and s["can_start"] else _STATE_TEXT[s["state"]]
+        tbl.add_row(s["name"], s["engine"], f"{s['size_gb']:.1f}" if s["size_gb"] else "–",
+                    s["parameter_size"], s["quant"], st)
     console.print(tbl)
-    live = {registry_name(m.get("name") or "") for m in ms}
+    live = {registry_name(m.get("name") or "") for m in ms} | set(engines.servers)
     missing = [r for r in db.models_with_results()
                if registry_name(r["model"]) not in live]
-    if missing:
+    if missing and ms:
         console.print("[yellow]results without a live model (renamed or deleted in ollama):[/]")
         for r in missing:
             console.print(f"  {r['model']}  [dim]{r['n_runs']} runs, last {r['last_run'][:10]}[/]")
-        console.print("[dim]relink onto an existing tag: qsieve relink <old> <new>[/]")
+        console.print("[dim]relink onto an existing tag: qsieve relink <old> <new>, or: qsieve delete <old>[/]")
+
+
+@app.command()
+def servers(
+    find: Optional[str] = typer.Argument(None, metavar="[URL]",
+        help="An address to look at; prints a ready [[servers]] entry for it"),
+):
+    """Inference servers besides ollama: llama.cpp, Basalt, vLLM, ...
+
+    Without URL: the configured ones and their state. With URL: ask the server
+    there what it is and print the config.toml entry to add."""
+    from .engine.servers import detect
+
+    cfg = get_config()
+    if find:
+        url = find if "://" in find else f"http://{find}"
+        m = detect(url)
+        if not m:
+            err_console.print(f"[red]no OpenAI-compatible server answers at {escape(url)}[/]")
+            raise typer.Exit(1)
+        lines = ["[[servers]]", f'name = "{m["suggested_name"]}"', f'url = "{m["url"]}"',
+                 f'model = "{m["server_model"]}"', f'engine = "{m["engine"]}"']
+        lines += [f'{k} = "{v}"' for k, v in (("quant", m["quantization_level"]),
+                                              ("params", m["parameter_size"])) if v]
+        lines += ['# start = "command that starts it"   # then it runs only when it is needed',
+                  '# stop = "command that stops it"']
+        console.print(f"[dim]add this to {cfg.conf_dir / 'config.toml'}:[/]\n")
+        print("\n".join(lines))
+        return
+    engines = Engines(cfg)
+    if not engines.servers:
+        console.print("No servers configured. Start one and run [bold]qsieve servers <its address>[/], "
+                      "e.g. qsieve servers 127.0.0.1:8080")
+        return
+    for s in engines.server_rows():
+        c = engines.servers[s["name"]]
+        console.print(f"[bold]{s['name']}[/]  [{_STATE_COLOR.get(s['state'], 'dim')}]{_STATE_TEXT[s['state']]}[/]")
+        console.print(f"  [dim]{s['engine']} {s['engine_version']} · {s['url']} · "
+                      f"start: {escape(c.spec.start or 'by hand')} · "
+                      f"stop: {escape(c.spec.stop or ('automatic' if c.spec.start else 'by hand'))}[/]")
 
 
 @app.command()
 def relink(
     old: str = typer.Argument(..., help="model name that owns the results"),
-    new: str = typer.Argument(..., help="existing ollama tag to attach them to"),
+    new: str = typer.Argument(..., help="existing model to attach them to"),
 ):
     """Relink results after a model was renamed in ollama (history follows the tag)."""
     cfg, db, *_ = _ctx()
-    client = OllamaClient(cfg.ollama_url)
+    engines = Engines(cfg)
+    live = set(engines.servers)
     try:
-        live = {m.get("name") for m in client.list_models()}
+        live |= {m.get("name") for m in engines.ollama.list_models()}
     except Exception as e:
-        err_console.print(f"[red]Ollama unreachable at {cfg.ollama_url}[/]: {e}")
-        raise typer.Exit(1)
+        if new not in live:
+            err_console.print(f"[red]Ollama unreachable at {cfg.ollama_url}[/]: {e}")
+            raise typer.Exit(1)
     if new not in live and new not in {registry_name(t) for t in live}:
-        err_console.print(f"[red]'{new}' is not a model in ollama[/] — relink onto an existing tag or its canonical name")
+        err_console.print(f"[red]'{new}' is neither a model in ollama nor a configured server[/] — relink onto an existing name")
         raise typer.Exit(1)
     n = db.relink_model(old, new)
     if not n:
         err_console.print(f"[red]no results under '{old}'[/]")
         raise typer.Exit(1)
     console.print(f"[green]moved {n} run(s)[/] {old} → {new}")
+
+
+def _plan(engines: Engines, db: DB, model: str) -> removal.Plan:
+    try:
+        return removal.plan(engines, db, model)
+    except KeyError:
+        err_console.print(f"[red]no model and no results named '{escape(model)}'[/] — see 'qsieve models'")
+    except removal.CannotRemove as e:
+        err_console.print(f"[red]{escape(str(e))}[/]")
+    raise typer.Exit(1)
+
+
+@app.command()
+def export(
+    model: str = typer.Argument(..., help="model name, as on the leaderboard"),
+    out: Path = typer.Option(None, "--out", "-o", help="folder; default: exports/ in the data directory"),
+):
+    """Save all results of one model as a zip: report.md, results.csv, results.json."""
+    cfg, db, tests, *_ = _ctx()
+    want = registry_name(model)
+    names = sorted(n for n in db.names_kept() if registry_name(n) == want)
+    if not names:
+        err_console.print(f"[red]no results for '{escape(model)}'[/]")
+        raise typer.Exit(1)
+    path = save_export(out or cfg.home / "exports", *export_model(db, tests, want, names))
+    console.print(f"[green]saved[/] {escape(str(path))}", soft_wrap=True)
+
+
+@app.command()
+def delete(
+    model: str = typer.Argument(..., help="model name, as on the leaderboard"),
+    export_first: Optional[bool] = typer.Option(None, "--export/--no-export",
+        help="Save its results first. Asked when not given."),
+    keep_files: bool = typer.Option(False, "--keep-files",
+        help="Keep the model files of a [[servers]] entry."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask. Needs --export or --no-export."),
+):
+    """Delete a model for good: from ollama or config.toml, from the disk, and all its results."""
+    cfg, db, tests, *_ = _ctx()
+    engines = Engines(cfg)
+    p = _plan(engines, db, model)
+    console.print(f"[bold]{escape(p.name)}[/] — this goes for good:")
+    if p.tags:
+        size = (f"its weights stay, {', '.join(p.weights_kept_for)} uses them" if p.weights_kept_for
+                else f"{p.size_gb} GB")
+        console.print(f"  ollama: {', '.join(p.tags)} ({size})")
+    if p.config_entry:
+        console.print(f"  its \\[\\[servers]] entry in {escape(str(cfg.conf_dir / 'config.toml'))}", soft_wrap=True)
+    for f in p.files:
+        stays = (f"stays, {', '.join(f['used_by'])} uses it" if f["used_by"]
+                 else "stays, --keep-files" if keep_files else "")
+        console.print(f"  {'[dim]' if stays else ''}{escape(f['path'])} ({f['size_gb']} GB"
+                      f"{'; ' + stays if stays else ''}){'[/]' if stays else ''}", soft_wrap=True)
+    n = p.results
+    console.print(f"  results: {n['runs']} runs with {n['cases']} answers, {n['notes']} notes")
+    if p.busy:
+        err_console.print(f"[red]cannot delete it now: {escape(p.busy)}[/]")
+        raise typer.Exit(1)
+    if p.stored_as and export_first is None:
+        if yes:
+            err_console.print("[red]--yes needs --export or --no-export[/]")
+            raise typer.Exit(2)
+        export_first = typer.confirm("Export its results first?", default=True)
+    if not yes and not typer.confirm(f"Delete {p.name}?", default=False):
+        raise typer.Exit(1)
+    if export_first and p.stored_as:
+        path = save_export(cfg.home / "exports", *export_model(db, tests, p.name, p.stored_as))
+        console.print(f"[green]results saved[/] {escape(str(path))}", soft_wrap=True)
+    try:
+        left = removal.remove(engines, db, p, files=not keep_files)
+    except (removal.CannotRemove, EngineError) as e:
+        err_console.print(f"[red]not deleted completely, the results are kept: {escape(str(e))}[/]")
+        raise typer.Exit(1)
+    console.print(f"[green]deleted[/] {escape(p.name)}")
+    for x in left:
+        err_console.print(f"[yellow]could not delete {escape(x)}[/]")
 
 
 @app.command()
@@ -446,6 +564,30 @@ def carry_verdicts():
     console.print(f"[green]carried {n} verdict(s)[/]" if n else "[dim]nothing to carry[/]")
 
 
+@app.command()
+def regrade(
+    test: list[str] = typer.Option(None, "--test", "-t", help="Only this test (repeatable)"),
+    write: bool = typer.Option(False, "--write", help="Save the new scores; without it nothing changes"),
+):
+    """Score stored answers again after a grader was corrected. Runs no model,
+    keeps human and judge verdicts."""
+    from .engine.regrade import regrade as again
+
+    cfg, db, tests, *_ = _ctx()
+    if unknown := set(test or []) - set(tests):
+        err_console.print(f"[red]unknown test:[/] {escape(', '.join(sorted(unknown)))}")
+        raise typer.Exit(1)
+    changed, skipped = again(db, tests, set(test or []), write)
+    for c in changed:
+        kept = "  [dim](verdict kept)[/]" if c["score_human"] is not None else ""
+        console.print(f"  {c['run_id'][:8]} {escape(c['model'])}  {c['test_id']}/{c['case_id']}  "
+                      f"{c['score_auto']} → [bold]{c['new_score']}[/]{kept}", soft_wrap=True)
+    if skipped:
+        console.print(f"[dim]{skipped} answer(s) left alone: their question has changed since[/]")
+    console.print(f"{'changed' if write else 'would change'} [bold]{len(changed)}[/] score(s)"
+                  + ("" if write or not changed else " — add --write to save"))
+
+
 # ------------------------------------------------------------------ leaderboard
 
 @app.command()
@@ -454,7 +596,7 @@ def leaderboard(
 ):
     """Show the leaderboard: the latest result per model and case."""
     _, db, tests, *_ = _ctx()
-    rows = db.leaderboard()
+    rows = db.leaderboard(case_weights(tests))
     if not rows:
         console.print("[dim]No completed runs yet.[/]")
         return
@@ -473,12 +615,12 @@ def leaderboard(
         xs = [x for x in xs if x is not None]
         return sum(xs) / len(xs) if xs else None
 
+    n_tests = len({r["test_id"] for r in rows if r["test_id"] in tests})
     for m in models_map.values():
-        cats: dict[str, list] = {}
-        for tid, r in m["tests"].items():
-            cats.setdefault(cat_of[tid], []).append(r["score"])
-        m["cats"] = {c: mean(v) for c, v in cats.items()}
-        m["overall"] = mean(m["cats"].values())      # the same rule as the web UI
+        m["cats"], m["overall"] = mean_scores(
+            (cat_of[tid], r["score"], tests[tid].weight) for tid, r in m["tests"].items())
+        # a model that ran a few tests only does not outrank the others
+        m["partial"] = len(m["tests"]) < 0.8 * n_tests
 
     def cell(v, pending=0):
         if v is None:
@@ -486,7 +628,7 @@ def leaderboard(
         color = "green" if v >= 70 else "yellow" if v >= 40 else "red"
         return f"[{color}]{v:.0f}[/]" + (f"[dim]·{pending}?[/]" if pending else "")
 
-    order = sorted(models_map.items(), key=lambda kv: -(kv[1]["overall"] or -1))
+    order = sorted(models_map.items(), key=lambda kv: (kv[1]["partial"], -(kv[1]["overall"] or -1)))
     tbl = Table(box=box.SIMPLE, header_style="bold")
     if by_test:
         tbl.add_column("test", no_wrap=True)
@@ -504,6 +646,8 @@ def leaderboard(
             tbl.add_column(c, justify="right")
         for name, m in order:
             tps = mean(m["tps"])
+            if m["partial"]:
+                name += f" [dim]({len(m['tests'])} of {n_tests} tests)[/]"
             tbl.add_row(name, f"{tps:.0f}" if tps else "–", f"[bold]{cell(m['overall'])}[/]",
                         *(cell(mean(v for c, v in m["cats"].items() if c.split("/")[0] == g))
                           for g in groups))
@@ -553,7 +697,7 @@ def results(run: str = typer.Option(..., "--run", "-r"), verbose: bool = typer.O
 
 @app.command()
 def judge(
-    model: str = typer.Option(..., "--model", "-m", help="Ollama model used as judge"),
+    model: str = typer.Option(..., "--model", "-m", help="Model used as judge (any engine)"),
     run: Optional[str] = typer.Option(None, "--run", "-r", help="Judge only this run's pending cases"),
     result: list[int] = typer.Option(None, "--result", help="Judge specific case-result ids (repeatable)"),
     for_model: Optional[str] = typer.Option(None, "--for-model", help="Judge only cases of this benchmarked model"),
@@ -583,10 +727,12 @@ def judge(
         err_console.print(f"[red]{e}[/] — judging needs the GPU too; wait or abort")
         raise typer.Exit(1)
     judged = failed = 0
+    tag = runner.engines.resolve(model, set())[1]
     try:
+        runner.engines.acquire(tag)
         for i, it in enumerate(cases, 1):
             rubric, reference, tname = grading_context(tests, it)
-            v = judge_case(runner.client, model, it, rubric=rubric,
+            v = judge_case(runner.engines.client(tag), tag, it, rubric=rubric,
                            reference=reference, test_name=tname)
             if v.error or v.score is None:
                 failed += 1
@@ -598,9 +744,14 @@ def judge(
                                    f"[judge {model}] {v.rationale}")
                 console.print(f"  [{i}/{len(cases)}] {it['test_id']}/{it['case_id']} "
                               f"→ [bold]{v.score:.0f}[/]  [dim]{escape(v.rationale[:100])}[/]")
+    except EngineError as e:
+        err_console.print(f"[red]{escape(str(e))}[/]")
+        raise typer.Exit(1) from None
     finally:
-        runner.client.unload(model)
-        lock.release()
+        try:
+            runner.engines.release(tag)
+        finally:
+            lock.release()
     console.print(f"judged [bold]{judged}[/] of {len(cases)}"
                   + (f" ([red]{failed} failed[/])" if failed else ""))
 
@@ -642,7 +793,13 @@ def init():
             f"# port = {cfg.port}\n"
             "# default_num_ctx = 8192\n"
             "# default_timeout_s = 900      # per case\n"
-            "# allow_unsandboxed = false    # run model-written code without bubblewrap\n",
+            "# allow_unsandboxed = false    # run model-written code without bubblewrap\n"
+            "\n"
+            "# Models outside ollama. `qsieve servers <address>` writes such an entry.\n"
+            "# [[servers]]\n"
+            '# name = "qwen4:35b-a3b-q4"\n'
+            '# url = "http://127.0.0.1:8081"\n'
+            '# start = "llama-server -m /models/qwen4.gguf --port 8081 -c 32768"\n',
             encoding="utf-8",
         )
     console.print(f"[green]✓[/] home: {cfg.home}")

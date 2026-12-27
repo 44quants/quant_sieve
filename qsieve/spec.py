@@ -30,7 +30,8 @@ from typing import Any
 import yaml
 
 GRADER_KINDS = {"exact", "last_line", "contains", "regex", "json", "numeric", "verify_script", "manual", "multi"}
-RUNNERS = {"ollama", "opencode"}
+RUNNERS = {"chat", "opencode"}
+_RUNNER_ALIASES = {"ollama": "chat"}     # its name when ollama was the only engine
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9\-_.]{0,63}$")
 
 DEFAULTS = {
@@ -138,7 +139,7 @@ def _parse_params(raw: Any, errors: list[str], where: str) -> list[ParamSpec]:
 # that would silently no-op. `weight` is valid in every kind (multi reads it).
 _GRADER_KNOWN_OPTS: dict[str, set[str]] = {
     "exact": {"expected", "ignore_case", "strip", "normalize_ws", "weight"},
-    "last_line": {"expected", "pattern", "ignore_case", "normalize_ws", "weight"},
+    "last_line": {"ends", "expected", "pattern", "ignore_case", "normalize_ws", "weight"},
     "contains": {"terms", "ignore_case", "require_all", "forbidden",
                  "forbidden_zero", "weight"},
     "regex": {"pattern", "ignore_case", "dotall", "multiline", "full", "weight"},
@@ -290,7 +291,8 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
     tid = doc.get("id") or path.stem
     if not ID_RE.match(str(tid)):
         _err(errors, "id", f"'{tid}' must match {ID_RE.pattern}")
-    runner = doc.get("runner", "ollama")
+    runner = doc.get("runner", "chat")
+    runner = _RUNNER_ALIASES.get(runner, runner) if isinstance(runner, str) else runner
     if runner not in RUNNERS:
         _err(errors, "runner", f"must be one of {sorted(RUNNERS)}")
 
@@ -403,6 +405,11 @@ def load_test_file(path: Path) -> tuple[TestSpec | None, list[str]]:
         base_dir=path.parent.resolve(),
     )
     return spec, errors
+
+
+def case_weights(tests: dict[str, TestSpec]) -> dict[tuple[str, str], float]:
+    """What each case counts for in its test's score."""
+    return {(t.id, c.id): c.weight for t in tests.values() for c in t.cases}
 
 
 def discover_test_files(dirs: list[Path]) -> list[Path]:

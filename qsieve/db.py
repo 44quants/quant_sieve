@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS runs (
     hardware TEXT NOT NULL DEFAULT '',
     test_ids_json TEXT NOT NULL DEFAULT '[]',
     n_cases INTEGER NOT NULL DEFAULT 0,
-    n_done INTEGER NOT NULL DEFAULT 0
+    n_done INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    telemetry_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS case_results (
@@ -59,17 +61,13 @@ CREATE TABLE IF NOT EXISTS case_results (
     thinking TEXT,
     done_reason TEXT,
     created_at TEXT NOT NULL,
+    load_ms INTEGER,
+    prompt_tps REAL,
     UNIQUE(run_id, test_id, case_id)
 );
 CREATE INDEX IF NOT EXISTS idx_cases_run ON case_results(run_id);
 CREATE INDEX IF NOT EXISTS idx_cases_test ON case_results(test_id);
 CREATE INDEX IF NOT EXISTS idx_cases_review ON case_results(status) WHERE status = 'needs_review';
-
--- tombstones: benchmark data of a deleted model is hidden, not dropped
-CREATE TABLE IF NOT EXISTS model_archive (
-    model TEXT PRIMARY KEY,
-    archived_at TEXT NOT NULL
-);
 
 -- free-form model notes; run_id optionally anchors a note to one run
 CREATE TABLE IF NOT EXISTS model_notes (
@@ -100,13 +98,18 @@ class DB:
         with self._lock:
             self._conn.executescript(SCHEMA)
             ver = self._conn.execute("PRAGMA user_version").fetchone()[0]
-            if ver < 2:
-                cols = {r[1] for r in self._conn.execute(
-                    "PRAGMA table_info(case_results)").fetchall()}
-                for col in ("thinking", "done_reason"):
-                    if col not in cols:
-                        self._conn.execute(
-                            f"ALTER TABLE case_results ADD COLUMN {col} TEXT")
+            if ver < SCHEMA_VERSION:
+                for table, col, kind in (
+                    ("case_results", "thinking", "TEXT"),          # 2
+                    ("case_results", "done_reason", "TEXT"),
+                    ("case_results", "load_ms", "INTEGER"),        # 3
+                    ("case_results", "prompt_tps", "REAL"),
+                    ("runs", "error", "TEXT"),
+                    ("runs", "telemetry_json", "TEXT NOT NULL DEFAULT '{}'"),
+                ):
+                    have = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
+                    if col not in have:
+                        self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
             self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             self._conn.commit()
 
@@ -167,6 +170,12 @@ class DB:
         args.append(run_id)
         self._x(f"UPDATE runs SET {', '.join(sets)} WHERE id = ?", tuple(args))
 
+    def update_run(self, run_id: str, **fields: Any) -> None:
+        vals = [json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v
+                for v in fields.values()]
+        self._x(f"UPDATE runs SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?",
+                (*vals, run_id))
+
     def start_run(self, run_id: str) -> bool:
         """queued -> running. False when the run was aborted in the meantime."""
         return bool(self._x("UPDATE runs SET status = 'running', started_at = ? "
@@ -184,10 +193,14 @@ class DB:
         self._x("UPDATE runs SET n_done = n_done + 1 WHERE id = ?", (run_id,))
 
     def next_queued_model(self, exclude_run_id: str) -> str | None:
+        """The tag the next run will use, which can differ from the name its
+        results are kept under."""
         row = self._one(
-            "SELECT model FROM runs WHERE status = 'queued' AND id != ? "
-            "ORDER BY created_at LIMIT 1", (exclude_run_id,))
-        return row["model"] if row else None
+            "SELECT model, options_json FROM runs WHERE status = 'queued' AND id != ? "
+            "ORDER BY created_at, rowid LIMIT 1", (exclude_run_id,))
+        if not row:
+            return None
+        return json.loads(row["options_json"] or "{}").get("launched_tag") or row["model"]
 
     def mark_dead_runs_aborted(self, keep: str = "") -> int:
         """Crash recovery — runs left in queued/running state when their
@@ -215,31 +228,63 @@ class DB:
     def list_runs(self, limit: int = 100, offset: int = 0) -> list[dict]:
         rows = self._q(
             """SELECT * FROM runs
-               WHERE model NOT IN (SELECT model FROM model_archive)
                ORDER BY created_at DESC LIMIT ? OFFSET ?""",
             (limit, offset),
         )
         return [dict(r) for r in rows]
 
-    # ------------------------------------------------------------ model archive
+    # ------------------------------------------------------------ whole models
 
-    def archive_model(self, model: str) -> None:
-        self._x("INSERT OR REPLACE INTO model_archive (model, archived_at) VALUES (?, ?)",
-                (model, _now()))
+    def drop_archive(self) -> None:
+        """Deleted models used to be hidden by this table. Now they are deleted;
+        what was hidden shows up again as results without a model. Only for the
+        one daemon: an older process may still read the table."""
+        self._x("DROP TABLE IF EXISTS model_archive")
 
-    def unarchive_model(self, model: str) -> None:
-        self._x("DELETE FROM model_archive WHERE model = ?", (model,))
+    def names_kept(self) -> set[str]:
+        """Every model name that something is stored under."""
+        return {r[0] for r in self._q("SELECT model FROM runs UNION SELECT model FROM model_notes")}
 
-    def archived_models(self) -> list[dict]:
-        return [dict(r) for r in self._q(
-            "SELECT model, archived_at FROM model_archive ORDER BY archived_at DESC")]
+    def open_runs(self, models: list[str]) -> list[str]:
+        marks = ",".join("?" * len(models))
+        return [r[0] for r in self._q(
+            f"SELECT id FROM runs WHERE model IN ({marks}) AND status IN ('queued','running')",
+            tuple(models))]
+
+    def everything_about(self, models: list[str]) -> dict[str, list[dict]]:
+        """All rows kept under these names, oldest first."""
+        marks, args = ",".join("?" * len(models)), tuple(models)
+        return {
+            "runs": [dict(r) for r in self._q(
+                f"SELECT * FROM runs WHERE model IN ({marks}) ORDER BY created_at, rowid", args)],
+            "cases": [dict(r) for r in self._q(
+                f"SELECT * FROM case_results WHERE run_id IN "
+                f"(SELECT id FROM runs WHERE model IN ({marks})) ORDER BY id", args)],
+            "notes": [dict(r) for r in self._q(
+                f"SELECT * FROM model_notes WHERE model IN ({marks}) ORDER BY id", args)]}
+
+    def count_about(self, models: list[str]) -> dict[str, int]:
+        marks, args = ",".join("?" * len(models)), tuple(models)
+        runs = f"(SELECT id FROM runs WHERE model IN ({marks}))"
+        return {"runs": self._one(f"SELECT COUNT(*) FROM runs WHERE model IN ({marks})", args)[0],
+                "cases": self._one(f"SELECT COUNT(*) FROM case_results WHERE run_id IN {runs}", args)[0],
+                "notes": self._one(f"SELECT COUNT(*) FROM model_notes WHERE model IN ({marks})", args)[0]}
+
+    def delete_results(self, models: list[str]) -> None:
+        """Runs, their cases and all notes under these names, for good."""
+        marks, args = ",".join("?" * len(models)), tuple(models)
+        runs = f"(SELECT id FROM runs WHERE model IN ({marks}))"
+        with self._lock, self._conn:         # all of it or nothing
+            self._conn.execute(f"DELETE FROM model_notes WHERE model IN ({marks}) "
+                               f"OR run_id IN {runs}", args * 2)
+            self._conn.execute(f"DELETE FROM case_results WHERE run_id IN {runs}", args)
+            self._conn.execute(f"DELETE FROM runs WHERE model IN ({marks})", args)
 
     def models_with_results(self) -> list[dict]:
-        """Every non-archived model name that has runs — live or orphaned."""
+        """Every model name that has runs — live or orphaned."""
         rows = self._q(
             """SELECT model, COUNT(*) AS n_runs, MAX(created_at) AS last_run
                FROM runs
-               WHERE model NOT IN (SELECT model FROM model_archive)
                GROUP BY model ORDER BY last_run DESC"""
         )
         return [dict(r) for r in rows]
@@ -253,11 +298,10 @@ class DB:
 
     def relink_model(self, old: str, new: str) -> int:
         """Point old-name results at a new model name (model renamed in ollama).
-        Everything joins via run_id, so rewriting runs.model is enough.
         Returns number of runs moved."""
         n = self._x("UPDATE runs SET model = ? WHERE model = ?", (new, old))
         if n:
-            self._x("DELETE FROM model_archive WHERE model = ?", (old,))
+            self._x("UPDATE model_notes SET model = ? WHERE model = ?", (new, old))
         return n
 
     # ------------------------------------------------------------ cases
@@ -288,6 +332,12 @@ class DB:
         )
         return [dict(r) for r in rows]
 
+    def answered_cases(self) -> list[dict]:
+        """Every case with a finished answer, of every run."""
+        return [dict(r) for r in self._q(
+            """SELECT c.*, r.model FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE c.status IN ('scored', 'needs_review') ORDER BY c.id""")]
+
     def get_case(self, result_id: int) -> dict | None:
         row = self._one("SELECT * FROM case_results WHERE id = ?", (result_id,))
         return dict(row) if row else None
@@ -303,7 +353,6 @@ class DB:
                JOIN latest l ON l.test_id = c.test_id AND l.model = r.model
                             AND l.latest_ts = r.created_at
                WHERE c.status = 'needs_review'
-                 AND r.model NOT IN (SELECT model FROM model_archive)
                {tail}"""
 
     def review_queue(self, limit: int = 1000) -> list[dict]:
@@ -374,8 +423,7 @@ class DB:
             """SELECT c.test_id, c.case_id, c.score_human, c.human_note,
                       c.run_id, c.created_at, r.model AS rmodel
                FROM case_results c JOIN runs r ON r.id = c.run_id
-               WHERE c.human_note IS NOT NULL AND c.human_note != ''
-                 AND r.model NOT IN (SELECT model FROM model_archive)"""
+               WHERE c.human_note IS NOT NULL AND c.human_note != ''"""
         ):
             if registry_name(r["rmodel"]) == want:
                 out.append({"kind": "case", "note": r["human_note"],
@@ -394,8 +442,7 @@ class DB:
             counts[m] = counts.get(m, 0) + 1
         for r in self._q(
             """SELECT r.model FROM case_results c JOIN runs r ON r.id = c.run_id
-               WHERE c.human_note IS NOT NULL AND c.human_note != ''
-                 AND r.model NOT IN (SELECT model FROM model_archive)"""
+               WHERE c.human_note IS NOT NULL AND c.human_note != ''"""
         ):
             m = registry_name(r["model"])
             counts[m] = counts.get(m, 0) + 1
@@ -449,8 +496,9 @@ class DB:
 
     # ------------------------------------------------------------ leaderboard
 
-    def leaderboard(self) -> list[dict]:
-        """Latest result per case across completed runs; mean over the cases.
+    def leaderboard(self, weights: dict[tuple[str, str], float] | None = None) -> list[dict]:
+        """Latest result per case across completed runs; mean over the cases,
+        weighted by `weights[(test_id, case_id)]` where the test sets them.
         A partial (filtered) run supersedes only the cases it ran, not the
         whole cell — single-case reruns patch the cell, not replace it.
         Failed cases (error/timeout) score 0 — a non-answer is not a pass."""
@@ -458,11 +506,12 @@ class DB:
         rows = self._q(
             """
             SELECT c.test_id, c.case_id, c.status, c.score_auto, c.score_human,
-                   c.tps, c.ttft_ms, c.duration_ms,
+                   c.tps, c.duration_ms,
+                   -- opencode reports whole messages, so its first token means nothing
+                   CASE WHEN c.transcript_json IS NULL THEN c.ttft_ms END AS ttft_ms,
                    r.model, r.model_meta_json, r.id AS run_id, r.created_at AS run_at
             FROM case_results c JOIN runs r ON r.id = c.run_id
             WHERE r.status = 'completed'
-              AND r.model NOT IN (SELECT model FROM model_archive)
             ORDER BY r.created_at, c.id
             """
         )
@@ -483,15 +532,16 @@ class DB:
                 cell.update(run_id=c["run_id"], run_at=c["run_at"],
                             model_meta_json=c["model_meta_json"])
             cell["n"] += 1
+            w = (weights or {}).get((tid, c["case_id"]), 1.0)
             if c["status"] in ("error", "timeout"):
-                cell["_scores"].append(0.0)
+                cell["_scores"].append((0.0, w))
                 cell["n_failed"] += 1
             elif c["status"] == "aborted":
                 cell["n_failed"] += 1
             else:
                 s = c["score_human"] if c["score_human"] is not None else c["score_auto"]
                 if s is not None:
-                    cell["_scores"].append(s)
+                    cell["_scores"].append((s, w))
                 if c["status"] == "needs_review":
                     cell["pending"] += 1
             if c["score_human"] is not None:
@@ -501,7 +551,8 @@ class DB:
                     cell[dst].append(c[src])
         out = []
         for cell in cells.values():
-            cell["score"] = (sum(cell["_scores"]) / len(cell["_scores"])) if cell["_scores"] else None
+            total = sum(w for _, w in cell["_scores"])
+            cell["score"] = sum(s * w for s, w in cell["_scores"]) / total if total else None
             cell["avg_tps"] = (sum(cell["_tps"]) / len(cell["_tps"])) if cell["_tps"] else None
             cell["avg_ttft"] = (sum(cell["_ttft"]) / len(cell["_ttft"])) if cell["_ttft"] else None
             cell["avg_duration"] = (sum(cell["_dur"]) / len(cell["_dur"])) if cell["_dur"] else None
@@ -539,7 +590,6 @@ class DB:
             """SELECT c.*, r.model, r.created_at AS run_at
                FROM case_results c JOIN runs r ON r.id = c.run_id
                WHERE c.test_id = ? AND r.status = 'completed'
-                 AND r.model NOT IN (SELECT model FROM model_archive)
                ORDER BY r.created_at, c.id""",
             (test_id,),
         )
@@ -551,13 +601,58 @@ class DB:
             latest[d["case_id"]] = d
         return list(latest.values())
 
+    def profile(self, model: str) -> dict:
+        """What is known about one model: its latest result per case next to
+        how the other models did on that case, and what its runs cost."""
+        from .engine.aliases import registry_name
+        rows = self._q(
+            """SELECT c.test_id, c.case_id, c.status, c.score_auto, c.score_human,
+                      c.tps, c.prompt_tps, c.ttft_ms, c.duration_ms, c.load_ms,
+                      c.prompt_tokens, c.eval_tokens, c.done_reason,
+                      r.model, r.id AS run_id
+               FROM case_results c JOIN runs r ON r.id = c.run_id
+               WHERE r.status = 'completed'
+               ORDER BY r.created_at, c.id""")
+        latest: dict[tuple, dict] = {}
+        for r in rows:
+            d = dict(r)
+            d["model"] = registry_name(d["model"])
+            d["score"] = (0.0 if d["status"] in ("error", "timeout") else
+                          d["score_human"] if d["score_human"] is not None else d["score_auto"])
+            latest[(d["test_id"], d["case_id"], d["model"])] = d
+        field: dict[tuple, list[float]] = {}
+        for (tid, cid, m), d in latest.items():
+            if m != model and d["score"] is not None:
+                field.setdefault((tid, cid), []).append(d["score"])
+        cases = []
+        for (tid, cid, m), d in latest.items():
+            if m != model:
+                continue
+            others = field.get((tid, cid), [])
+            d["field_n"] = len(others)
+            d["field_mean"] = round(sum(others) / len(others), 1) if others else None
+            cases.append(d)
+        sizes = {r["id"]: r for r in self._q(
+            """SELECT c.run_id || '/' || c.test_id || '/' || c.case_id AS id,
+                      LENGTH(c.thinking) AS t, LENGTH(c.response) AS a
+               FROM case_results c WHERE c.run_id IN (SELECT id FROM runs WHERE status = 'completed')""")
+        } if cases else {}
+        for d in cases:
+            s = sizes.get(f"{d['run_id']}/{d['test_id']}/{d['case_id']}")
+            d["thinking_chars"], d["answer_chars"] = (s["t"] or 0, s["a"] or 0) if s else (0, 0)
+        runs = [dict(r) for r in self._q(
+            """SELECT id, model, status, created_at, started_at, finished_at, n_cases, n_done,
+                      error, model_meta_json, telemetry_json
+               FROM runs
+               ORDER BY created_at DESC""") if registry_name(r["model"]) == model]
+        return {"cases": cases, "runs": runs}
+
     def model_scores(self, model: str) -> list[dict]:
         rows = self._q(
             """SELECT c.test_id, c.case_id, c.score_auto, c.score_human, c.status,
                       r.created_at
                FROM case_results c JOIN runs r ON r.id = c.run_id
                WHERE r.model = ? AND r.status = 'completed'
-                 AND r.model NOT IN (SELECT model FROM model_archive)
                ORDER BY c.test_id, c.case_id, r.created_at""",
             (model,),
         )
@@ -567,7 +662,6 @@ class DB:
         rows = self._q(
             """SELECT model, model_meta_json, COUNT(DISTINCT id) AS runs, MAX(created_at) AS last
                FROM runs WHERE status = 'completed'
-                 AND model NOT IN (SELECT model FROM model_archive)
                GROUP BY model ORDER BY last DESC"""
         )
         return [dict(r) for r in rows]

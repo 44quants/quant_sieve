@@ -10,7 +10,7 @@ labels:
   origin: ai
   domain: logic
   lang: en
-runner: ollama
+runner: chat
 version: 1
 defaults:
   temperature: 0.0

@@ -1,7 +1,8 @@
 # AGENTS.md — driving QuantSieve as an agent
 
-QuantSieve is a benchmark harness for small local LLMs (ollama chat runs +
-OpenCode agentic runs). You can drive it fully headless via REST API or CLI —
+QuantSieve is a benchmark harness for local LLMs: ollama models and any
+OpenAI-compatible server (llama.cpp, Basalt, vLLM), as chat runs and
+OpenCode agentic runs. You can drive it fully headless via REST API or CLI —
 no browser needed.
 
 ## Quick orientation
@@ -29,7 +30,8 @@ the distilled playbook — workflows, graders, GPU etiquette.
   Use the API,
   not direct writes.
 - **Config**: `~/.config/quantsieve/config.toml` (ollama_url, timeouts,
-  `max_concurrent_runs`, `opencode_timeout_s`, `allow_unsandboxed`). A broken
+  `max_concurrent_runs`, `opencode_timeout_s`, `allow_unsandboxed`, and
+  `[[servers]]` for models outside ollama, see README). A broken
   file stops qsieve with a message; it does not fall back to defaults.
 - **One daemon per database** (lock on `<home>/daemon.lock`).
   `qsieve service install` runs it as a systemd user unit.
@@ -93,6 +95,7 @@ uv run qsieve judge -m qwen4-256k:35b-a3b-q4_K_M            # whole queue
 uv run qsieve judge -m <model> --for-model qwen3.8:27b      # one model's pending
 uv run qsieve judge -m <model> -r <run_id>                  # one run's pending
 uv run qsieve judge -m <model> --result 12 --result 13      # specific cases
+uv run qsieve regrade [-t <test>] [--write]      # grader corrected → rescore stored answers (no model runs, verdicts kept)
 
 # API — background job, sequential
 curl -H "$H" -X POST :8399/api/review/judge -d '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
@@ -105,13 +108,25 @@ curl -H "$H" -X POST :8399/api/review -d '{"result_id":12,"score":85,"note":"ok"
 
 ### Manage models
 
+A model is an ollama tag or the `name` of a `[[servers]]` entry; both go into
+`-m` and `"models"`. `engine`, `state` (ready | loading | down | other) and
+`can_start` in `/api/models` tell what you get. A server that is down with
+`can_start` is started for the run and stopped after it.
+
 ```bash
+uv run qsieve servers                    # configured servers + state
+uv run qsieve servers 127.0.0.1:8080     # prints a [[servers]] entry for what runs there
+curl -H "$H" :8399/api/models/<name>/profile   # all about one model: cases vs the others, speeds, cost
 curl -H "$H" :8399/api/models            # + shared_with (blob sharing) + 'missing' (results
                                        #   under names no longer in ollama — renamed/deleted)
 curl -H "$H" -X POST :8399/api/models/pull -d '{"name":"qwen3.8:27b"}'
-curl -H "$H" -X DELETE :8399/api/models/<name> # archives benchmark data (restorable); on a name
-                                       #   already gone from ollama it just archives
-curl -H "$H" :8399/api/models/archived ; curl -H "$H" -X POST :8399/api/models/<name>/unarchive
+curl -H "$H" :8399/api/models/<name>/removal   # what a delete would remove and what stays
+curl -H "$H" -OJ :8399/api/models/<name>/export  # all its results: report.md, results.csv, results.json
+curl -H "$H" -X DELETE ":8399/api/models/<name>?export=true&files=true"
+                                       # for good: ollama tags or the [[servers]] entry + model
+                                       # files, and all results. Only when the user asks for it.
+                                       # export=true (default) saves the zip to <home>/exports
+                                       # (CLI: qsieve export / qsieve delete <name>)
 curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<existing tag>"}'
                                        # model renamed in ollama → move its history
                                        # onto the new tag (CLI: qsieve relink old new)
@@ -121,9 +136,10 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
 
 - Runs and judge jobs serialize on a file lock: safe to fire off batches,
   they queue one at a time (`status: queued` in `/api/runs`).
-- A run **evicts every other resident model** when it starts and owns the
-  GPUs alone — do not run interactive ollama sessions concurrently; it
-  both unloads them and pollutes the timings being measured.
+- A run **evicts every other resident ollama model and stops the other
+  configured local servers** when it starts (`engine/engines.py`), and owns
+  the GPUs alone — do not use local models concurrently; it both unloads
+  them and pollutes the timings being measured.
 - Agentic tests run `opencode` headless in a temp workspace (deleted after
   grading; transcript + verify output are stored per case), sandboxed via
   bwrap: read-only host fs, fresh /tmp and $HOME, only the workspace
@@ -133,7 +149,10 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
   `allow_unsandboxed` is set.
 - `timeout_s` limits the whole answer in wall-clock time, not the pause
   between tokens.
-- opencode calls ollama's OpenAI-compat `/v1`, which **cannot override
+- `engine/stream.py` stops an answer that repeats itself (`LOOP_*`, zlib
+  ratio of the last 12,000 characters) with `done_reason="loop"`; it is
+  graded as usual, not an error. Agentic runs are not watched.
+- For ollama models, opencode calls ollama's OpenAI-compat `/v1`, which **cannot override
   num_ctx** — so before each agentic case the runner creates a manifest-only
   variant tag `<name>-qs<k>k:<tag>` with `num_ctx` baked in (floor 256k —
   32k overflowed opencode's loop; models like qwen4-1m bake 1M and would
@@ -150,8 +169,13 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
 
 ```
 qsieve/spec.py        YAML test schema + validation
-qsieve/engine/        runner (queue+lock), ollama client, graders, judge, opencode, sandbox
-qsieve/db.py          SQLite: runs, case_results, review overrides, model_archive
+qsieve/engine/        runner (queue+lock), graders, judge, opencode, sandbox
+  engines.py            which engine serves a model, and who may use the GPUs
+  stream.py             one streamed answer: time limit, abort, timing
+  ollama.py, servers.py the two kinds of clients; same methods
+  removal.py, export.py delete a model and all about it; its results as a zip
+  gpu.py                nvidia-smi: who holds memory, what a run cost
+qsieve/db.py          SQLite: runs, case_results, review overrides, notes
 qsieve/server.py      FastAPI REST + SSE + static UI
 qsieve/cli.py         typer CLI (serve/run/judge/list/leaderboard/results/...)
 qsieve/webui.py       assets under a content-hash path, so browsers never run stale JS

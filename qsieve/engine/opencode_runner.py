@@ -1,7 +1,7 @@
 """OpenCode headless runner for agentic tests.
 
 Each case: materialize a temp workspace (test's workspace/ + inline files),
-inject an opencode.json pinning the Ollama provider to the model under test,
+inject an opencode.json that knows only the model under test and its engine,
 run `opencode run --standalone --auto --format json`, stream JSONL events,
 then hand the workspace to the verify_script grader. Temp dir is deleted
 after grading.
@@ -20,10 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-import httpx
-
 from . import sandbox
-from .ollama import ChatResult
+from .stream import ChatResult
 
 
 @dataclass
@@ -31,18 +29,27 @@ class AgenticResult:
     chat: ChatResult = field(default_factory=ChatResult)
     transcript: list[dict[str, Any]] = field(default_factory=list)
     workspace: Path | None = None          # caller cleans up
-    used_model: str = ""                   # actual tag opencode ran against
 
 
-def _write_opencode_config(workdir: Path, model: str, ollama_url: str) -> None:
+PROVIDER = "qsieve"
+
+
+def _write_opencode_config(workdir: Path, endpoint: dict[str, Any]) -> None:
+    model, ctx = endpoint["model"], endpoint.get("num_ctx") or 0
+    entry: dict[str, Any] = {"name": model}
+    if ctx >= 32768:
+        # opencode shortens a long session before it hits this window. Its own
+        # instructions need 11k tokens; told of a smaller one it only shortens.
+        entry["limit"] = {"context": ctx, "output": min(32768, ctx // 4)}
     cfg = {
         "$schema": "https://opencode.ai/config.json",
         "provider": {
-            "ollama": {
+            PROVIDER: {
                 "npm": "@ai-sdk/openai-compatible",
-                "name": "Ollama (local)",
-                "options": {"baseURL": f"{ollama_url.rstrip('/')}/v1"},
-                "models": {model: {"name": model}},
+                "name": "Model under test",
+                "options": {"baseURL": endpoint["base_url"],
+                            **({"apiKey": endpoint["api_key"]} if endpoint.get("api_key") else {})},
+                "models": {model: entry},
             }
         },
         # The model under test must work inside its workspace only: no web
@@ -60,7 +67,7 @@ def _write_opencode_config(workdir: Path, model: str, ollama_url: str) -> None:
 
 
 def _sandbox_cmd(cmd: list[str], workdir: Path) -> list[str]:
-    """The agent keeps the network: it has to reach ollama."""
+    """The agent keeps the network: it has to reach the model."""
     return sandbox.wrap(cmd, workdir, network=True) if sandbox.available() else cmd
 
 
@@ -80,53 +87,28 @@ def materialize_workspace(
     return workdir
 
 
-def _ctx_variant_tag(model: str, num_ctx: int) -> str:
-    name, _, tag = model.partition(":")
-    return f"{name}-qs{num_ctx // 1024}k:{tag or 'latest'}"
-
-
-def _ensure_ctx_variant(ollama_url: str, model: str, num_ctx: int) -> str:
-    """Return a tag identical to `model` but with PARAMETER num_ctx baked in.
-
-    opencode talks to ollama's OpenAI-compat /v1 endpoint, which cannot set
-    num_ctx per request — the model's baked value applies (e.g. 1M on
-    qwen4-1m), inflating the KV cache and forcing CPU offload. `ollama
-    create` here is manifest-only (blobs are shared), so it's cheap and
-    idempotent. Falls back to the raw tag on any failure.
-    """
-    tag = _ctx_variant_tag(model, num_ctx)
-    try:
-        r = httpx.post(
-            f"{ollama_url.rstrip('/')}/api/create",
-            json={"model": tag, "from": model,
-                  "parameters": {"num_ctx": num_ctx}},
-            timeout=60,
-        )
-        r.raise_for_status()
-        return tag
-    except Exception:
-        return model
+def _count(chat: ChatResult, tokens: dict[str, Any]) -> None:
+    """Add one step's tokens. Reading includes what the engine had cached."""
+    cache = tokens.get("cache") or {}
+    chat.prompt_tokens = ((chat.prompt_tokens or 0) + (tokens.get("input") or 0)
+                          + (cache.get("read") or 0))
+    chat.eval_tokens = ((chat.eval_tokens or 0) + (tokens.get("output") or 0)
+                        + (tokens.get("reasoning") or 0))
 
 
 def run_agentic_case(
-    model: str,
+    endpoint: dict[str, Any],
     prompt: str,
     workdir: Path,
-    ollama_url: str,
     timeout_s: int,
-    num_ctx: int | None = None,
     on_delta: Callable[[str], None] | None = None,
     abort: Callable[[], bool] | None = None,
 ) -> AgenticResult:
-    use_model = (_ensure_ctx_variant(ollama_url, model, num_ctx)
-                 if num_ctx else model)
-    _write_opencode_config(workdir, use_model, ollama_url)
-    result = AgenticResult(workspace=workdir, used_model=use_model)
-    if use_model != model:
-        result.transcript.append(
-            {"type": "qsieve_meta", "ctx_model": use_model, "num_ctx": num_ctx})
+    _write_opencode_config(workdir, endpoint)
+    result = AgenticResult(workspace=workdir)
+    result.transcript.append({"type": "qsieve_meta", "ctx_model": endpoint["model"],
+                              "num_ctx": endpoint.get("num_ctx")})
     t0 = time.monotonic()
-    first_token_at: float | None = None
     text_parts: list[str] = []
 
     cmd = [
@@ -134,7 +116,7 @@ def run_agentic_case(
         "--standalone",
         "--auto",
         "--format", "json",
-        "--model", f"ollama/{use_model}",
+        "--model", f"{PROVIDER}/{endpoint['model']}",
         "--title", "qsieve-agentic",
         prompt,
     ]
@@ -203,11 +185,11 @@ def run_agentic_case(
             result.transcript.append(ev)
             # opencode --format json emits {type, part:{type,text,...}} events
             part = ev.get("part") or {}
+            if ev.get("type") == "step_finish":
+                _count(result.chat, part.get("tokens") or {})
             if ev.get("type") == "text" or part.get("type") == "text":
                 delta = part.get("text") or ev.get("text") or ""
                 if delta:
-                    if first_token_at is None:
-                        first_token_at = time.monotonic()
                     text_parts.append(delta)
                     if on_delta:
                         on_delta(delta)
@@ -226,10 +208,11 @@ def run_agentic_case(
     end = time.monotonic()
     result.chat.text = "".join(text_parts)
     result.chat.duration_ms = int((end - t0) * 1000)
-    if first_token_at is not None:
-        result.chat.ttft_ms = int((first_token_at - t0) * 1000)
     if proc.returncode not in (0, None) and not result.chat.error:
-        tail = "\n".join(
+        # what opencode itself calls the error, else the end of its output
+        said = [str(e["error"].get("message") or e["error"].get("data") or "")
+                for e in result.transcript if isinstance(e.get("error"), dict)]
+        tail = next((m for m in reversed(said) if m), None) or "\n".join(
             str(e.get("text") or e)[:200] for e in result.transcript[-5:]
         )
         result.chat.error = f"opencode exited {proc.returncode}: {tail[:500]}"

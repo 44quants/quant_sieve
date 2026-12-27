@@ -1,9 +1,10 @@
 # QuantSieve
 
 *Sieć do przeczesywania małych lokalnych LLM-ów.* A benchmark harness for
-small local LLMs — designed for models in the ~3B–40B range across
-different quantizations, with first-class support for Polish-language
-evaluation and agentic tasks via OpenCode.
+local LLMs, across engines and quantizations: every ollama model, and
+anything served by llama.cpp, Basalt, vLLM or another OpenAI-compatible
+server. With first-class support for Polish-language evaluation and
+agentic tasks via OpenCode.
 
 ## Goals
 
@@ -21,9 +22,10 @@ evaluation and agentic tasks via OpenCode.
   (a made-up game, made-up operators, a fictional article) so memorized
   knowledge cannot leak in. Seeded `params` regenerate numbers every run.
 - **Reproducibility.** Every run stores the model's digest, quantization
-  level, parameter size, Ollama version, hardware string, seed and all
-  generation options.
-- **Two runners.** `ollama` — direct prompt/response. `opencode` —
+  level, parameter size, engine and its version, hardware string, seed and
+  all generation options, and what the run cost: video memory, RAM, GPU power
+  and energy, the highest clock.
+- **Two runners.** `chat` — direct prompt/response. `opencode` —
   agentic tasks executed by OpenCode in headless mode inside disposable
   workspace sandboxes.
 
@@ -38,11 +40,13 @@ evaluation and agentic tasks via OpenCode.
 ┌──────▼──────────────────────────▼──────────────────┐
 │  Runner: run = {tests × model}, per-case streaming │
 │  ┌──────────────┐            ┌──────────────────┐  │
-│  │ Ollama chat  │            │ opencode run     │  │
-│  │ /api/chat    │            │ --standalone     │  │
+│  │ chat         │            │ opencode run     │  │
+│  │ (streamed)   │            │ --standalone     │  │
 │  │ TTFT, tok/s  │            │ --auto --format  │  │
-│  └──────────────┘            │ json, temp dir   │  │
-│                              └──────────────────┘  │
+│  └──────┬───────┘            │ json, temp dir   │  │
+│         │                    └────────┬─────────┘  │
+│  Engines: ollama │ servers (llama.cpp, Basalt, …)  │
+│  one owner for the GPUs: the others are unloaded   │
 │  Graders → SQLite (runs, case_results, reviews)    │
 └────────────────────────────────────────────────────┘
 ```
@@ -114,6 +118,48 @@ no network. Install `bubblewrap` for the tests that run code; the others
 work without it. `allow_unsandboxed = true` in the config runs such code
 with your full rights instead. Do that only on a throwaway machine.
 
+## Models outside ollama
+
+Any inference server with an OpenAI-compatible API can be tested. Start it
+once and let QuantSieve write the entry for `config.toml`:
+
+```bash
+llama-server -m /models/qwen4.gguf --port 8081 -c 32768 &
+qsieve servers 127.0.0.1:8081
+```
+
+```toml
+[[servers]]
+name = "qwen4:35b-a3b-q4"            # the model's name in every table
+url = "http://127.0.0.1:8081"
+start = "llama-server -m /models/qwen4.gguf --port 8081 -c 32768"   # optional
+```
+
+With `start`, the server runs only while it is needed. The command may stay in
+the foreground, as above, or return once the server is up; in that case add
+`stop`, the command that ends it. Without `start` you run the server yourself.
+
+| setting | meaning |
+|---|---|
+| `name`, `url` | required |
+| `start`, `stop`, `start_timeout_s` | commands, and how long loading may take (600) |
+| `model` | the id in `/v1/models`; needed when servers share an address |
+| `request` | table added to every request, e.g. `{reasoning_effort = "low"}` |
+| `api_key_env` | name of the environment variable that holds the key |
+| `files` | paths of the model on disk. Only used to delete them together with the model; needed when `start` is a script, because `-m file.gguf` in it is found by itself |
+| `engine`, `quant`, `params`, `family`, `size_gb`, `num_ctx` | shown in the UI; most are read from the server when it tells them |
+
+Ollama and such servers want the same video memory. So before a run (or a judge
+job) QuantSieve unloads ollama's models and stops the other local servers of
+your config, waits until the memory is really free, and then starts what the run
+needs. A server that was already up is used as it is and stays up afterwards. If
+another program holds more than 1 GB of video memory, the run goes on and carries
+a note that its timings are less reliable.
+
+A server's context window is fixed when it starts, so `num_ctx` of a test does
+not apply there; the run records the real one. `qsieve servers` lists the
+configured servers and their state.
+
 ## Agent skill — `skills/quantsieve/`
 
 `skills/quantsieve/SKILL.md` teaches an agent to drive QuantSieve:
@@ -136,13 +182,17 @@ skill, and `qsieve agent-prompt` always prints the current test spec.
 
 ```bash
 qsieve list tests                     # all discovered tests
-qsieve list models                    # ollama models w/ size & quant
+qsieve models                         # models of all engines w/ size & quant
+qsieve export <model>                 # all its results as a zip
+qsieve delete <model>                 # model, files and results; asks first
+qsieve servers [address]              # servers and their state, or a config entry for one
 qsieve list runs                      # run history
 qsieve run -t pl-* -t en-logic-* -m qwen3.8:27b [-m llama3.2:3b]
 qsieve leaderboard [--tests]          # scores per group, or per test
 qsieve results -r <run_id> [-v]       # per-case outputs
 qsieve validate tests/my-test.yaml    # lint a test file
 qsieve judge -m <strong model>        # score the review queue
+qsieve regrade [--write]            # corrected a grader? score the stored answers again
 qsieve status [-w 5]                  # what is running, what is in VRAM
 qsieve token                          # auth token + one-click login URL
 qsieve serve [--port 8399]
@@ -156,7 +206,12 @@ qsieve serve [--port 8399]
 - **Compare** — the sieve: each case is a grain, passed ones fall through
   the mesh, failed ones stay caught on it; hover for the test, click for
   its cases. Below it, models × tests with category groups and the overall
-  score (mean of category means), in either orientation.
+  score (mean of category means), in either orientation. A model that ran less
+  than 80% of the tests is listed after the others, with its coverage. At the
+  bottom, quality against speed: which model is the best choice at each pace.
+- **One model** — click a row: its place, speeds, memory, energy per case,
+  score per category against the other models, and the cases where it differs
+  from them the most.
 - **Tests** — browse, inspect prompts/graders, **New test** wizard
   (form → live YAML preview → server-side validation → save).
   The wizard supports **agent-assisted authoring**: a "copy agent spec"
@@ -167,7 +222,8 @@ qsieve serve [--port 8399]
   files) are kept as raw YAML. **Discard** abandons the draft; user tests
   can be deleted from the test detail page (they move to `trash/` in the
   data directory).
-- **Launch** — pick tests and models, set seed/temperature/ctx/timeout.
+- **Launch** — pick tests and models of any engine; shows how many cases that
+  is and about how long it takes, from earlier runs.
 - **Runs** — live progress via SSE (responses stream into the page),
   per-case prompt/response/timing/grader detail, human score override.
 - **Review** — the human-review queue: prompt, response, rubric and
@@ -187,7 +243,7 @@ name: "Ortografia: podstawy"
 description: "Correct common Polish spelling errors."
 category: polish/ortografia          # groups leaderboard columns
 tags: [polish, spelling]
-runner: ollama                       # ollama | opencode
+runner: chat                         # chat | opencode ("ollama", the old name of chat, still works)
 defaults: {temperature: 0.0, seed: 42, num_ctx: 8192, timeout_s: 300}
 cases:
   - id: case-1
@@ -206,7 +262,7 @@ cases:
 | kind | options | notes |
 |---|---|---|
 | `exact` | `expected`, `ignore_case`, `normalize_ws` | whole response must equal `expected` — strict format test |
-| `last_line` | `expected` or `pattern`, `ignore_case` | last non-empty line must match — tolerates reasoning above |
+| `last_line` | `expected` or `pattern`, `ignore_case`, `ends` | last non-empty line must match — tolerates reasoning above; with `ends: true` the line only has to end with the answer |
 | `contains` | `terms`, `forbidden`, `require_all` | fraction of terms found |
 | `regex` | `pattern`, `full`, `ignore_case` | search or fullmatch |
 | `json` | `type`, `required`, `fields` | extracts first JSON from response |
@@ -224,7 +280,7 @@ test can't edit its own grader), `QSIEVE_RESPONSE_FILE`.
 Set `runner: opencode` and provide `workspace/` assets in the test
 directory (or inline `workspace: {file: content}` per case). Each case
 runs `opencode run --standalone --auto --format json --model
-ollama/<model>` in a fresh temp dir; the provider config for the model
+qsieve/<model>` in a fresh temp dir; the provider config for the model
 under test is injected automatically. Grade with `verify_script`.
 
 ## Starter corpus
@@ -233,11 +289,13 @@ under test is injected automatically. Grade with `verify_script`.
 |---|---|---|
 | `en-logic-zibble` | english/logic | rule-following in an invented game |
 | `en-logic-syllogism` | english/logic | formal validity vs believability |
+| `en-opus-tricky` | english/tricky | "Opus 5.6 Tricky Questions": 20 short questions with a trap (logic, maths, code, physics); the right answers are recomputed in `tests/test_tricky.py` |
 | `en-math-operators` | english/math | invented operators, seeded params |
 | `en-instr-json` | english/instruction | strict JSON format compliance |
 | `en-summarize` | english/summarization | fresh-article summary + review |
 | `pl-ortografia` | polish/ortografia | ó/u, ż/rz, łączna/rozdzielna |
 | `pl-odmiana` | polish/gramatyka | declension through cases |
+| `pl-formy-trudne` | polish/gramatyka | rare and irregular forms |
 | `pl-idiomy` | polish/idiomy | idiom semantics |
 | `pl-wiedza-regionalna` | polish/wiedza | Polish admin/geo facts |
 | `pl-streszczenie` | polish/streszczenie | fresh-article summary + review |
@@ -283,19 +341,50 @@ first mismatch in each group. On timeout, Frontier grades the unfinished
 workspace for diagnosis before cleanup. Use `qsieve results -r RUN_ID -v`
 to see the group results. The timeout still scores zero on the leaderboard.
 
+## Exporting and deleting a model
+
+**export** on a model's page (or `qsieve export <model>`) gives a zip with
+`report.md` (scores, every question with its answer), `results.csv` (one row
+per case) and `results.json` (everything: all runs, thinking texts,
+transcripts, notes).
+
+**Delete** on the Launch page or the model's page (or `qsieve delete <model>`)
+shows first what will go and what stays, and asks whether to export. Then it
+removes for good:
+
+- the model from Ollama, with all tags that share its weights
+  (`qwen4-1m` and `qwen4-256k` are one model here; to drop a single tag use
+  `ollama rm`), or
+- the server's entry in `config.toml` and its model files, except files
+  another configured model uses. You can keep the files.
+- all its runs, answers, scores and notes. It is gone from every page.
+
+The export is kept in `<home>/exports/`. If something fails on the way, the
+results stay. Verdicts the model gave as a judge belong to the other models
+and stay too, and so do database backups you made yourself.
+
+## Answers stuck in a loop
+
+A model that repeats itself until the time limit wastes minutes and cannot
+get better. While an answer streams, the runner compresses the last 12,000
+characters every 2,000; when they shrink below 6% of their size, it stops
+the answer (`done_reason: loop`, shown as "stuck in a loop") and grades what
+is there. Checked on 1,349 stored answers: 40 were stopped, none of them a
+solved case. OpenCode (agentic) runs are not watched.
+
 ## Assumptions & non-goals (v1)
 
-- Local-first: Ollama and OpenCode on the same machine. The UI/API is
+- Local-first: the engines and OpenCode on the same machine. The UI/API is
   token-protected (see Install → The token) and localhost-bound — if you
   need remote access, put it behind your own proxy *and* keep auth on.
 - One concurrent run by default (VRAM safety); raise
   `max_concurrent_runs` in config if your GPUs allow more. Extra launches
   queue — runs execute strictly one at a time.
 - A run owns the GPUs alone: when it starts it **evicts every other
-  resident model** (a mid-session OpenCode/chat model gets unloaded), and
-  using ollama *during* a run pollutes timings and fights for VRAM. Launch
-  benchmarks on an idle daemon.
-- Scores are per-test averages; "overall" is the mean of category means
+  resident model** (a mid-session OpenCode/chat model gets unloaded) and
+  stops the other configured servers; using a local model *during* a run
+  pollutes timings and fights for VRAM. Launch benchmarks on an idle machine.
+- Scores are per-test averages, weighted by `weight` of the cases; "overall" is the mean of category means
   so no single category dominates. ELO/pairwise methods are out of scope.
 - Human review is manual by design — flagged cases show ⧖ until scored.
 

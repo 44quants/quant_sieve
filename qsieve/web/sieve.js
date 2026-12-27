@@ -176,10 +176,10 @@ window.Sieve = (() => {
         b.type = "button"; b.className = "sieve-lane" + (i ? "" : " first");
         const s = document.createElement("b"), n = document.createElement("span");
         s.textContent = L.overall == null ? "–" : lanes.length > 24 ? Math.round(L.overall) : Math.round(L.overall * 10) / 10;
-        s.className = L.overall >= 70 ? "s-good" : L.overall >= 40 ? "s-mid" : "s-bad";
+        s.className = L.partial ? "dim" : L.overall >= 70 ? "s-good" : L.overall >= 40 ? "s-mid" : "s-bad";
         n.textContent = L.model.split("/").pop();
         b.append(s, n);
-        b.dataset.tip = `${L.model} — overall score; click to see every test`;
+        b.dataset.tip = `${L.model} — overall score${L.partial ? ", from part of the tests" : ""}; click to see every test`;
         b.onclick = () => onPick(L.model, null);
         return b;
       }));

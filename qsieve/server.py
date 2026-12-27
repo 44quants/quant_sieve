@@ -27,19 +27,22 @@ import httpx
 import yaml
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import (
-    JSONResponse, RedirectResponse, StreamingResponse)
+    JSONResponse, RedirectResponse, Response, StreamingResponse)
 from pydantic import BaseModel
 
 from . import __version__
-from .config import Config, ensure_token, get_config
+from .config import (
+    Config, ConfigError, config_stamp, ensure_token, get_config, load_config)
 from .db import DB
+from .engine import removal
 from .engine.aliases import registry_name
-from .engine.ollama import OllamaClient
+from .engine.engines import EngineError, runnable
+from .engine.export import export_model, save_export
 from .engine.judge import grading_context, judge_case
 from .engine.runner import EventBus, RunJob, Runner
 from .engine.runlock import RunLock, RunLockError
 from .spec import (
-    TestSpec, load_all, load_test_file,
+    TestSpec, case_weights, load_all, load_test_file,
     matches_labels, parse_label_selector,
 )
 from .webui import Assets, page
@@ -130,11 +133,25 @@ class AppState:
         self.bus = EventBus()
         self.tests, self.test_errors = load_all(cfg.test_dirs())
         self.runner = Runner(cfg, self.db, self.tests, self.bus)
-        self.ollama = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
+        self.engines = self.runner.engines
+        self.ollama = self.engines.ollama
         self.pulls: dict[str, dict] = {}
         self.judge: dict[str, Any] = {"running": False}
         self.judge_abort: threading.Event | None = None
+        self._conf_seen = config_stamp()
         self.sweep_dead_runs()
+
+    def reload_servers(self) -> None:
+        """Follow [[servers]] in config.toml; the CLI or the user may edit it."""
+        now = config_stamp()
+        if now == self._conf_seen:
+            return
+        self._conf_seen = now
+        try:
+            self.cfg.servers = load_config().servers
+        except ConfigError:
+            return                    # half-edited: go on with what we have
+        self.engines.set_servers(self.cfg.servers)
 
     def sweep_dead_runs(self) -> None:
         """Runs die with their process — mark rows abandoned by a crashed
@@ -242,6 +259,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     app = FastAPI(title="QuantSieve", version=__version__)
     app.state.bus = state.bus
     app.state.runner = state.runner
+    app.state.db = state.db
 
     # ------------------------------------------------------------ auth
     # Token auth + host/origin guards. Localhost-only doesn't stop drive-by
@@ -341,13 +359,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         the narrative version; /docs for the full OpenAPI UI."""
         return {
             "name": "QuantSieve",
-            "purpose": "Benchmark harness for small local LLMs (ollama + OpenCode agentic runs).",
+            "purpose": "Benchmark harness for local LLMs: ollama models and any OpenAI-compatible server (llama.cpp, Basalt, vLLM), plus OpenCode agentic runs.",
             "auth": "all endpoints need Authorization: Bearer <token> — `qsieve token` prints it (qsieve_token cookie or ?token= also accepted)",
             "ui": "/",
             "openapi": "/openapi.json",
             "docs": "/docs",
             "concepts": {
                 "test": "YAML spec of N cases; filter by ?labels=domain:code&lang=pl or ?q=term",
+                "model": "an ollama tag, or the name of a [[servers]] entry in config.toml; GET /api/models lists both, 'engine' tells them apart, 'state' says whether a server is up",
                 "run": "{tests × one model} job; cases execute sequentially; runs queue on a GPU lock (one at a time)",
                 "case_result": "prompt/response/metrics/grader score per case; statuses: pending|running|scored|needs_review|error|timeout",
                 "review": "needs_review cases wait for a score — human (POST /api/review) or LLM judge (POST /api/review/judge)",
@@ -356,7 +375,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             "workflows": {
                 "run_benchmark": [
                     "GET /api/tests?labels=domain:code — pick test ids",
-                    "GET /api/models — pick ollama models (shared_with shows weight-blob sharing; 'missing' lists names with results that are gone from ollama)",
+                    "GET /api/models — pick models (a server with can_start is started for the run and stopped after it; shared_with shows weight-blob sharing; 'missing' lists names with results that are gone from ollama)",
                     "POST /api/launch {tests:[ids], models:[names], options:{seed,temperature,num_ctx,cases:{test:[case_ids]}}} → {run_ids}",
                     "GET /api/runs/{id} — poll until active=false (or subscribe GET /api/events SSE)",
                     "GET /api/leaderboard — aggregated scores (cells carry time_ms — Speedtest lap segments)",
@@ -365,10 +384,17 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "model_renamed": [
                     "A tag renamed/deleted in ollama leaves results under the old name — visible in GET /api/models 'missing'",
                     "POST /api/models/relink {old:'<old name>', new:'<existing tag>'} — moves all runs onto the new tag",
-                    "or DELETE /api/models/<old name> — archives the orphaned history (works even though ollama 404s)",
+                    "or DELETE /api/models/<old name> — deletes the orphaned results (saved to <home>/exports first unless ?export=false)",
                     "GET /api/models/<name>/notes — the model's remarks feed: free notes + human/judge case notes (each with run_id + test/case)",
+                    "GET /api/models/<name>/profile — everything about one model: latest result per case with the other models' mean on it (field_mean), speeds, thinking size, and what its runs cost (telemetry: VRAM, watts, Wh)",
                     "POST /api/models/<name>/notes {note, run_id?} — attach a general or run-anchored note",
                     "rerun note: a human verdict carries onto a rerun when the new response is identical (tests pin temp 0 + seed); a diverged response goes back to needs_review",
+                ],
+                "delete_model": [
+                    "Only when the user asks for it: this removes the model from ollama or config.toml, its files from disk, and all its results",
+                    "GET /api/models/<name>/removal — exactly what would go and what stays; changes nothing",
+                    "GET /api/models/<name>/export — all results of the model as a zip (report.md, results.csv, results.json)",
+                    "DELETE /api/models/<name>?export=true|false&files=true|false — export=true (default) saves that zip to <home>/exports first; files=false keeps the model files of a [[servers]] entry",
                 ],
                 "judge_pending": [
                     "GET /api/review — list needs_review cases from the latest run per model+test only (a re-run supersedes older pending; rubric+reference attached)",
@@ -380,7 +406,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "manual_score": ["POST /api/review {result_id, score:0-100, note}"],
                 "author_test": "qsieve agent-prompt prints the YAML authoring spec; validate via POST /api/tests/validate or `qsieve validate <file>`",
             },
-            "gpu_etiquette": "Runs and judge jobs serialize on a flock — safe to launch batches, they queue. Do NOT use ollama interactively while a run is active: it evicts other resident models and concurrent load pollutes timings.",
+            "gpu_etiquette": "Runs and judge jobs serialize on a flock — safe to launch batches, they queue. A run owns the GPUs: it unloads other ollama models and stops other configured local servers. Do NOT use local models while a run is active: concurrent load pollutes timings.",
             "cli_equivalents": {
                 "run": "qsieve run -t <test-glob> -m <model>",
                 "judge": "qsieve judge -m <model> [--run <id>|--result <id>...]",
@@ -645,20 +671,25 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     @app.get("/api/models")
     def list_models():
+        state.reload_servers()
+        servers = state.engines.server_rows()
+        ollama = {"name": "ollama", "url": cfg.ollama_url, "up": True, "error": ""}
         try:
             models = state.ollama.list_models()
         except Exception as e:
-            raise HTTPException(502, f"ollama unreachable: {e}")
-        # runner-internal ctx variants (see opencode_runner._ctx_variant_tag)
+            ollama.update(up=False, error=str(e) or type(e).__name__)
+            models = []
+        # runner-internal ctx variants (see OllamaClient.agent_endpoint)
         models = [m for m in models
                   if not re.search(r"-qs\d+k:", m.get("name") or "")]
         shared = _shared_with(_model_blobs(models))
-        live_norm = {registry_name(m.get("name") or "") for m in models}
+        live_norm = {registry_name(m.get("name") or "") for m in models} | {s["name"] for s in servers}
         missing = []
         have_results = {registry_name(r["model"])
                         for r in state.db.models_with_results()}
         for r in state.db.models_with_results():
-            if registry_name(r["model"]) in live_norm:
+            # with ollama off nobody knows which of its models are gone
+            if registry_name(r["model"]) in live_norm or not ollama["up"]:
                 continue
             sug, why = _suggest_relink(r["model"], state.db.latest_model_meta(r["model"]), models)
             missing.append({"name": r["model"], "n_runs": r["n_runs"],
@@ -686,8 +717,15 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "family": (rep.get("details") or {}).get("family", ""),
                 "modified_at": rep.get("modified_at", ""),
                 "shared_with": shared.get(rep.get("name"), []),
+                "engine": "ollama",
+                "state": "ready",
+                "can_start": True,
             })
-        return {"models": rows, "missing": missing}
+        names = {r["name"] for r in rows}
+        for s in servers:
+            s["runnable"] = runnable(s)
+            s["hidden_by"] = "ollama has a model with this name" if s["name"] in names else ""
+        return {"models": rows + servers, "missing": missing, "ollama": ollama}
 
     # ---- model notes: free remarks + the gathered human-review feed
 
@@ -702,6 +740,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             raise HTTPException(400, "note required")
         nid = state.db.add_model_note(registry_name(name), note, body.run_id)
         return {"id": nid}
+
+    @app.get("/api/models/{name:path}/profile")
+    def model_profile(name: str):
+        p = state.db.profile(registry_name(name))
+        if not p["cases"] and not p["runs"]:
+            raise HTTPException(404, f"no results for '{name}'")
+        for c in p["cases"]:
+            t = state.tests.get(c["test_id"])
+            c["category"] = t.category if t else "?"
+        return JSONResponse(p)
 
     # ---- registry browse + pull
 
@@ -820,44 +868,64 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         del state.pulls[name]
         return {"ok": True}
 
-    @app.delete("/api/models/{name:path}")
-    def delete_model(name: str):
+    def _removal_plan(name: str) -> removal.Plan:
         if not _model_ok(name):
             raise HTTPException(400, "invalid model name")
+        state.reload_servers()
         try:
-            models = state.ollama.list_models()
-        except Exception as e:
-            raise HTTPException(502, f"ollama unreachable: {e}")
-        # Check before deleting whether other entries share this model's
-        # weight blobs — ollama only prunes unreferenced blobs, so deleting
-        # one entry of a variant family frees ~0 disk.
-        shared = _shared_with(_model_blobs(models)).get(name, [])
-        canon = registry_name(name)
-        # Another tag of the same model may live on; its history stays then.
-        lives_on = any(registry_name(m.get("name") or "") == canon
-                       and m.get("name") != name for m in models)
+            p = removal.plan(state.engines, state.db, name)
+        except KeyError:
+            raise HTTPException(404, f"no model and no results named '{name}'")
+        except removal.CannotRemove as e:
+            raise HTTPException(502, str(e))
+        if state.judge.get("running") and state.judge.get("model") in {p.name, *p.tags}:
+            p.busy = "it is judging answers right now; stop that first"
+        return p
+
+    @app.get("/api/models/{name:path}/export")
+    def export_results(name: str):
+        """All results of one model as a zip: report.md, results.csv, results.json."""
+        if not _model_ok(name):
+            raise HTTPException(400, "invalid model name")
+        want = registry_name(name)
+        names = sorted(n for n in state.db.names_kept() if registry_name(n) == want)
+        if not names:
+            raise HTTPException(404, f"no results for '{name}'")
+        state.reload_tests()
+        file, data = export_model(state.db, state.tests, want, names)
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{file}"'})
+
+    @app.get("/api/models/{name:path}/removal")
+    def removal_preview(name: str):
+        """What DELETE /api/models/<name> would remove. Changes nothing."""
+        return _removal_plan(name).as_dict()
+
+    @app.delete("/api/models/{name:path}")
+    def delete_model(name: str, export: bool = True, files: bool = True):
+        """Delete a model for good: all its ollama tags or its [[servers]]
+        entry with the model files, and all its results. The results are saved
+        to <home>/exports first unless export=false; files=false keeps the
+        files of a server's model."""
+        p = _removal_plan(name)
+        if p.busy:
+            raise HTTPException(409, f"cannot delete {p.name}: {p.busy}")
+        saved = None
+        if export and p.stored_as:
+            state.reload_tests()
+            try:
+                saved = save_export(cfg.home / "exports",
+                                    *export_model(state.db, state.tests, p.name, p.stored_as))
+            except OSError as e:
+                raise HTTPException(500, f"nothing deleted, the export failed: {e}")
         try:
-            r = httpx.request("DELETE", state.cfg.ollama_url + "/api/delete",
-                              json={"name": name}, timeout=30)
-        except httpx.HTTPError as e:
-            raise HTTPException(502, f"ollama daemon unreachable: {e}")
-        if r.status_code == 404:
-            # Not in ollama — but if it has results (renamed/deleted upstream),
-            # the Delete action still means "hide this name's history".
-            if any(m.get("name") != name and registry_name(m.get("name") or "") == name
-                   for m in models):
-                raise HTTPException(409, f"'{name}' stands for several tags; delete those")
-            if any(r_["model"] == name for r_ in state.db.models_with_results()):
-                state.db.archive_model(name)
-                return {"ok": True, "shared_with": [], "archived_only": True}
-            raise HTTPException(404, f"model '{name}' not found")
-        if r.status_code >= 400:
-            raise HTTPException(r.status_code, f"ollama delete failed: {r.text[:200]}")
-        if not lives_on:     # benchmark data hidden, not deleted
-            for r_ in state.db.models_with_results():
-                if registry_name(r_["model"]) == canon:
-                    state.db.archive_model(r_["model"])
-        return {"ok": True, "shared_with": shared, "archived": not lives_on}
+            left = removal.remove(state.engines, state.db, p, files)
+        except (removal.CannotRemove, EngineError, httpx.HTTPError) as e:
+            raise HTTPException(502, f"{p.name} was not deleted completely, its results are kept: {e}")
+        cfg.servers = [c.spec for c in state.engines.servers.values()]
+        for t in {p.name, *p.tags}:
+            state.pulls.pop(t, None)
+        return {"ok": True, **p.as_dict(), "export": str(saved) if saved else None, "not_deleted": left}
 
     @app.post("/api/models/relink")
     def relink_model(body: RelinkBody):
@@ -873,25 +941,16 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         try:
             live = {m.get("name") for m in state.ollama.list_models()}
         except Exception as e:
-            raise HTTPException(502, f"ollama unreachable: {e}")
-        if new not in live and new not in {registry_name(t) for t in live}:
-            raise HTTPException(400, f"'{new}' is not a model in ollama — "
-                                     "relink onto an existing tag or its canonical name")
+            if not state.engines.server(new):
+                raise HTTPException(502, f"ollama unreachable: {e}")
+            live = set()
+        if new not in live | {registry_name(t) for t in live} | set(state.engines.servers):
+            raise HTTPException(400, f"'{new}' is neither a model in ollama nor a configured "
+                                     "server — relink onto an existing name")
         n = state.db.relink_model(old, new)
         if not n:
             raise HTTPException(404, f"no results under '{old}'")
         return {"ok": True, "moved_runs": n}
-
-    @app.get("/api/models/archived")
-    def archived_models():
-        return {"models": state.db.archived_models()}
-
-    @app.post("/api/models/{name:path}/unarchive")
-    def unarchive_model(name: str):
-        if not _model_ok(name):
-            raise HTTPException(400, "invalid model name")
-        state.db.unarchive_model(name)
-        return {"ok": True}
 
     # ------------------------------------------------------------ runs
 
@@ -1005,6 +1064,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
 
     def _judge_worker(job: dict, cases: list[dict], abort_ev: threading.Event) -> None:
         lock = RunLock(state.cfg.home / "run.lock")
+        tag = state.engines.resolve(job["model"], set())[1]
         # judging is GPU work — queue behind / hold the same lock as runs
         got = lock.acquire_blocking({"via": "judge", "model": job["model"]},
                                     abort=abort_ev)
@@ -1012,12 +1072,13 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             if not got:
                 job["aborted"] = True
                 return
+            state.engines.acquire(tag, abort_ev.is_set)
             for it in cases:
                 if abort_ev.is_set():
                     job["aborted"] = True
                     break
                 rubric, reference, tname = grading_context(state.tests, it)
-                v = judge_case(state.ollama, job["model"], it,
+                v = judge_case(state.engines.client(tag), tag, it,
                                rubric=rubric, reference=reference,
                                test_name=tname, abort=abort_ev.is_set)
                 if abort_ev.is_set():
@@ -1033,8 +1094,14 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     job["judged"] += 1
                 state.bus.publish({"type": "judge_progress", **{
                     "done": job["done"], "total": job["total"]}})
+        except EngineError as e:
+            job["aborted"] = str(e) == "aborted"
+            if not job["aborted"]:
+                job["errors"].append({"id": None, "error": str(e)})
         finally:
-            state.ollama.unload(job["model"])    # leave the GPU as we found it
+            if got:                               # leave the GPU as we found it
+                with contextlib.suppress(EngineError):
+                    state.engines.release(tag)
             lock.release()
             job["running"] = False
             state.judge_abort = None
@@ -1117,7 +1184,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 return any(term in hay for term in qterms)
             return True
 
-        rows = state.db.leaderboard()
+        rows = state.db.leaderboard(case_weights(state.tests))
         categories = {tid: t.category for tid, t in state.tests.items()}
         ncounts = state.db.note_counts()
         models: dict[str, dict] = {}
@@ -1138,6 +1205,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 "n_failed": r["n_failed"],
                 "n": r["n"],
                 "category": categories.get(r["test_id"], "?"),
+                "weight": state.tests[r["test_id"]].weight if r["test_id"] in state.tests else 1.0,
                 "time_ms": r.get("time_ms"),
                 "run_id": r["run_id"],
                 "run_at": r["run_at"],
@@ -1231,6 +1299,7 @@ def serve(port: int | None = None, host: str = "127.0.0.1") -> None:
     if lock is None:
         raise SystemExit(f"Another QuantSieve daemon is already using {cfg.db_path}.")
     app = create_app(cfg)
+    app.state.db.drop_archive()
     tok = ensure_token(cfg.conf_dir)
     print(f"QuantSieve → http://{host}:{port}", flush=True)
     print(f"login → http://{host}:{port}/?token={tok}", flush=True)

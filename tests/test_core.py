@@ -127,6 +127,9 @@ def test_errors_inside_the_stream_are_errors(fake_ollama):
     fake_ollama["script"] = [tok("a"), tok("b", done=True, done_reason="stop")]
     r = fake_ollama["client"].chat("m", [])
     assert (r.text, r.error, r.done_reason) == ("ab", None, "stop")
+    fake_ollama["script"] = [tok("a"), {"error": "prediction aborted, token repeat limit reached"}]
+    r = fake_ollama["client"].chat("m", [])
+    assert (r.text, r.error, r.done_reason) == ("a", None, "loop")
 
 
 # ------------------------------------------------------------ specs
@@ -350,3 +353,69 @@ def test_leaderboard_stays_fast_with_many_results(tmp_path):
     cells = db.leaderboard()
     assert len(cells) == 1000 and cells[0]["model"] == "m0:4b" and cells[0]["n"] == 10
     assert time.perf_counter() - t0 < 2
+
+
+def test_first_token_time_leaves_agent_cases_out(tmp_path):
+    db = DB(tmp_path / "q.db")
+    db._conn.execute("INSERT INTO runs(id, model, status, created_at) VALUES ('r', 'm', 'completed', '2026')")
+    db._conn.executemany(
+        "INSERT INTO case_results(run_id, test_id, case_id, status, score_auto, ttft_ms, transcript_json, created_at)"
+        " VALUES ('r', ?, 'c', 'scored', 100, ?, ?, '2026')", [("chat", 300, None), ("agentic-x", 900_000, "[]")])
+    assert {c["test_id"]: c["avg_ttft"] for c in db.leaderboard()} == {"chat": 300, "agentic-x": None}
+
+
+def test_weights_count(app):
+    (app.cfg.user_tests_dir / "w.yaml").write_text(
+        "id: w\nscoring: {weight: 2}\ncases:\n"
+        "  - {id: a, prompt: x, weight: 3, grader: {kind: exact, expected: x}}\n"
+        "  - {id: b, prompt: x, grader: {kind: exact, expected: x}}\n")
+    db = DB(app.cfg.db_path)
+    r = db.create_run("m", ["w"], 2, 42, {})
+    for cid, score in (("a", 100), ("b", 0)):
+        db.add_case(r, "w", cid)
+        db.update_case(r, "w", cid, status="scored", score_auto=score)
+    db.set_run_status(r, "completed")
+    cell = app.get("/api/leaderboard").json()["models"][0]["tests"]["w"]
+    assert (cell["score"], cell["weight"]) == (75, 2)
+
+
+def test_profile_compares_with_the_others(app):
+    db = DB(app.cfg.db_path)
+    for model, score in (("org/me:1", 100), ("b:1", 0), ("c:1", 50)):
+        r = db.create_run(model, ["t"], 1, 42, {})
+        db.add_case(r, "t", "a")
+        db.update_case(r, "t", "a", status="scored", score_auto=score, thinking="hmm", response="x")
+        db.set_run_status(r, "completed")
+    p = app.get("/api/models/org%2Fme:1/profile").json()
+    c = p["cases"][0]
+    assert (c["score"], c["field_n"], c["field_mean"], c["thinking_chars"], len(p["runs"])) == (100, 2, 25, 3, 1)
+    assert app.get("/api/models/nobody/profile").status_code == 404
+
+
+@pytest.mark.parametrize("line, plain, ends", [
+    ("kotów", 1, 1), ("**kotów**", 1, 1), ("Poprawna forma to: **kotów**.", 0, 1),
+    ("niekotów", 0, 0), ("kotów nie ma", 0, 0), ("", 0, 0)])
+def test_last_line_ends_and_markdown(line, plain, ends):
+    for opts in ({"expected": "kotów"}, {"pattern": "kot(ów|ow)"}):
+        for more, want in (({}, plain), ({"ends": True}, ends)):
+            g = GraderSpec(kind="last_line", options={**opts, **more})
+            assert grade(g, f"Zastanówmy się.\n{line}", GradeContext()).score == want
+
+
+def test_regrade_keeps_verdicts_and_skips_changed_questions(tmp_path):
+    from qsieve.engine.regrade import regrade
+    (tmp_path / "t.yaml").write_text(
+        "id: t\nname: T\ncategory: a/b\nrunner: chat\ncases:\n" + "".join(
+            f"  - id: {c}\n    prompt: hi\n    grader: {{kind: last_line, expected: cats}}\n" for c in "abc"))
+    tests = load_all([tmp_path])[0]
+    db = DB(tmp_path / "q.db")
+    rid = db.create_run("m", ["t"], 3, 42, {})
+    for c, prompt in (("a", "hi"), ("b", "hi"), ("c", "an older question")):
+        db.add_case(rid, "t", c)
+        db.update_case(rid, "t", c, status="scored", score_auto=0, response="**cats**", prompt_rendered=prompt)
+    db.set_human_score(next(x["id"] for x in db.get_cases(rid) if x["case_id"] == "b"), 40)
+    changed, skipped = regrade(db, tests)
+    assert [c["case_id"] for c in changed] == ["a", "b"] and skipped == 1
+    assert {c["score_auto"] for c in db.get_cases(rid)} == {0}      # a preview saves nothing
+    regrade(db, tests, write=True)
+    assert [(c["score_auto"], c["score_human"]) for c in db.get_cases(rid)] == [(100, None), (100, 40), (0, None)]

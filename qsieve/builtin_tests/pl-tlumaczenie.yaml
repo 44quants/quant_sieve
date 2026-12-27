@@ -10,7 +10,7 @@ labels:
   origin: ai
   domain: translation
   lang: pl
-runner: ollama
+runner: chat
 version: 1
 defaults:
   temperature: 0.0
@@ -27,7 +27,7 @@ cases:
       kind: multi
       graders:
         - kind: regex
-          pattern: "(odłoż|przełoż|przesu(n|nę)|wstrzyma)"
+          pattern: "(odrocz|odłoż|przełoż|przesu(n|nę)|wstrzyma)"
           weight: 0.4
         - kind: manual
           rubric: |

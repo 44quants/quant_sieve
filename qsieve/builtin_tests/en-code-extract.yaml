@@ -12,7 +12,7 @@ labels:
   origin: ai
   domain: code
   lang: en
-runner: ollama
+runner: chat
 defaults:
   temperature: 0.0
   seed: 42

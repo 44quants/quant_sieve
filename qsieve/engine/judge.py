@@ -1,4 +1,4 @@
-"""LLM-as-judge: a strong ollama model scores cases flagged `needs_review`.
+"""LLM-as-judge: a strong model scores cases flagged `needs_review`.
 
 The judge's verdict is written through the same `score_human`/`human_note`
 override path a human reviewer uses — `score_final = COALESCE(score_human,
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..spec import TestSpec
-from .ollama import OllamaClient
+from .engines import Client
 
 JUDGE_PROMPT = """\
 You are a strict, calibrated evaluator for an LLM benchmark. You are judging
@@ -90,7 +90,7 @@ def grading_context(tests: dict[str, TestSpec], case: dict[str, Any]) -> tuple[s
     return rubric, reference, t.name
 
 
-def judge_case(client: OllamaClient, model: str, case: dict[str, Any],
+def judge_case(client: Client, model: str, case: dict[str, Any],
                rubric: str = "", reference: str = "", test_name: str = "",
                timeout_s: int = 300,
                abort=None) -> JudgeVerdict:

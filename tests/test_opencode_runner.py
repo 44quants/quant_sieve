@@ -7,6 +7,8 @@ import pytest
 
 from qsieve.engine import opencode_runner, runner
 
+END = {"base_url": "http://localhost/v1", "model": "test", "num_ctx": 65536}
+
 
 @pytest.mark.parametrize("cancel", [True, False])
 def test_silent_agent_stops(tmp_path, monkeypatch, cancel):
@@ -15,7 +17,7 @@ def test_silent_agent_stops(tmp_path, monkeypatch, cancel):
                         lambda *_: [sys.executable, "-c", code])
     start = time.monotonic()
     result = opencode_runner.run_agentic_case(
-        "test", "task", tmp_path, "localhost", 1,
+        END, "task", tmp_path, 1,
         abort=lambda: cancel and time.monotonic() - start > 0.1)
     assert result.chat.error == ("aborted" if cancel else "timeout after 1s")
     assert result.chat.timed_out == (not cancel)
@@ -26,9 +28,17 @@ def test_drains_events(tmp_path, monkeypatch):
     code = """for i in range(50): print('{"type":"text","text":"ok"}')"""
     monkeypatch.setattr(opencode_runner, "_sandbox_cmd",
                         lambda *_: [sys.executable, "-c", code])
-    result = opencode_runner.run_agentic_case("test", "task", tmp_path, "localhost", 5)
+    result = opencode_runner.run_agentic_case(END, "task", tmp_path, 5)
     assert not result.chat.error
     assert result.chat.text == "ok" * 50
+
+
+def test_names_the_error_opencode_reports(tmp_path, monkeypatch):
+    code = """print('{"type":"step_start"}'); print('{"type":"error","error":{"message":"tiny does not support tools"}}'); exit(1)"""
+    monkeypatch.setattr(opencode_runner, "_sandbox_cmd",
+                        lambda *_: [sys.executable, "-c", code])
+    result = opencode_runner.run_agentic_case(END, "task", tmp_path, 5)
+    assert result.chat.error == "opencode exited 1: tiny does not support tools"
 
 
 @pytest.mark.parametrize("override,expected", [(None, 31), (11, 11)])
@@ -38,10 +48,9 @@ def test_agent_timeout_options(tmp_path, monkeypatch, override, expected):
     monkeypatch.setattr(runner, "materialize_workspace", lambda *_: tmp_path)
     spec = SimpleNamespace(workspace_dir=None)
     case = SimpleNamespace(workspace_files={}, timeout_s=override)
-    harness = SimpleNamespace(cfg=SimpleNamespace(ollama_url="local", opencode_timeout_s=900,
-                                                  allow_unsandboxed=False))
-    runner.Runner._run_opencode(harness, spec, case, "task", "test",
-                                {"timeout_s": 31}, None, None)
+    harness = runner.Runner(runner.Config(), Mock(), {}, runner.EventBus())
+    harness.engines = Mock()
+    harness._run_opencode(spec, case, "task", "test", {"timeout_s": 31}, None, None)
     assert execute.call_args.kwargs["timeout_s"] == expected
 
 
@@ -51,7 +60,9 @@ def test_failed_agent_workspace_removed(tmp_path, error, diagnose):
     workdir = tmp_path / "workspace"
     workdir.mkdir()
     harness = runner.Runner(runner.Config(), Mock(), {}, runner.EventBus())
-    harness.client = Mock()
+    harness.engines = Mock()
+    harness.engines.acquire.return_value = []
+    harness.engines.gone.return_value = False
     grader = SimpleNamespace(kind="verify_script", options={
         "diagnose_timeout": diagnose,
         "command": "test -f partial && echo SCORE=0.8",
@@ -84,14 +95,18 @@ def test_cli_keeps_model_tags_separate(monkeypatch, tmp_path):
     db.get_run.return_value = {"status": "completed"}
     db.models_with_results.return_value = []
     db.get_cases.return_value = []
-    harness = Mock()
-    harness.order_by_ctx.return_value = [spec]
+    harness = runner.Runner(runner.Config(home=tmp_path), db, {"suite": spec}, runner.EventBus())
+    harness.engines = Mock()
+    harness.engines.resolve = lambda m, _: (m.replace("-256k", ""), m)
+    harness.execute = Mock()
+    db.get_run.return_value["model"] = "a"
+    db.get_run.return_value["error"] = None
+    monkeypatch.setattr(harness, "order_by_ctx", lambda specs, *_: specs)
+    monkeypatch.setattr(runner, "hardware_string", lambda: "test")
     monkeypatch.setattr(cli, "_ctx", lambda: (runner.Config(home=tmp_path), db, {}, [], None, harness))
     monkeypatch.setattr(cli, "match_tests", lambda *_: [spec])
-    monkeypatch.setattr(cli, "hardware_string", lambda: "test")
     monkeypatch.setattr(cli, "_cli_progress", Mock())
     monkeypatch.setattr(cli, "RunLock", Mock())
-    monkeypatch.setattr(cli, "resolve_model", lambda _, m, __: (m.replace("-256k", ""), m))
     result = CliRunner().invoke(cli.app, ["run", "-t", "suite", "-m", "a-256k", "-m", "b"])
     assert result.exit_code == 0, result.output
     first, second = db.create_run.call_args_list

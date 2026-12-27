@@ -9,7 +9,7 @@ labels:
   origin: ai
   domain: instruction-following
   lang: en
-runner: ollama
+runner: chat
 version: 1
 defaults:
   temperature: 0.0

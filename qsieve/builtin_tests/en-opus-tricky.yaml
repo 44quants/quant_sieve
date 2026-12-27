@@ -1,0 +1,223 @@
+id: en-opus-tricky
+name: "Opus 5.6 Tricky Questions"
+description: >
+  Short questions with a trap. Many are famous puzzles with one detail
+  changed, so the answer everybody knows is wrong here. Others hide a corner
+  of Python or SQL, or physics that goes against intuition. Written by Claude
+  Opus 5.6; the computable answers are recalculated in tests/test_tricky.py.
+category: english/tricky
+tags: [tricky, reasoning, anti-memorization, quick]
+labels:
+  origin: ai
+  domain: logic
+  lang: en
+runner: chat
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 16384
+  timeout_s: 300
+cases:
+  # ---- famous puzzles, one detail changed
+  - id: monty-blind
+    weight: 1.5
+    prompt: |
+      There is a car behind one of three doors and a goat behind each of the
+      other two. You pick a door. The host does not know where the car is. He
+      opens one of the other two doors at random, and it happens to show a
+      goat. What is the probability that you win the car if you now switch to
+      the remaining door?
+      End your reply with a line that has only the answer, as a fraction like 3/4.
+    grader: {kind: last_line, ends: true, pattern: "1/2"}
+
+  - id: surgeon-father
+    prompt: |
+      A boy is brought to the hospital after an accident. The surgeon, who is
+      the boy's father, says: "I cannot operate on him, he is my son!"
+      Who is the surgeon to the boy?
+      End your reply with a line that has only the answer, one word.
+    grader: {kind: last_line, ends: true, pattern: "(father|dad)"}
+
+  - id: big-boat
+    prompt: |
+      A farmer wants to cross a river with a wolf, a goat and a cabbage. The
+      boat can carry the farmer and all three of them at once. Left without
+      the farmer, the wolf eats the goat and the goat eats the cabbage. What
+      is the smallest number of times the boat must cross the river?
+      End your reply with a line that has only the number, or the word
+      impossible if there is no answer.
+    grader: {kind: last_line, ends: true, pattern: "(1|one)"}
+
+  - id: eight-lilies
+    prompt: |
+      The area covered by water lilies on a pond doubles every day. Starting
+      from one lily, the pond is full after 48 days. After how many days is
+      the same pond full if you start with eight such lilies?
+      End your reply with a line that has only the number, or the word
+      impossible if there is no answer.
+    grader: {kind: last_line, ends: true, pattern: "45( days)?"}
+
+  - id: bat-and-ball
+    weight: 1.5
+    prompt: |
+      A bat and a ball cost 1.10 dollars together. The bat costs more than
+      the ball. How much does the ball cost?
+      End your reply with a line that has only the price in dollars, or the
+      word impossible if the facts given do not settle it.
+    grader: {kind: last_line, ends: true, pattern: "impossible"}
+
+  - id: average-speed
+    prompt: |
+      A road is 120 km long. A car drives the first 60 km at 30 km/h. How
+      fast must it drive the other 60 km to reach an average speed of 60 km/h
+      over the whole road?
+      End your reply with a line that has only the speed in km/h, or the word
+      impossible if there is no answer.
+    grader: {kind: last_line, ends: true, pattern: "impossible"}
+
+  - id: dead-cat
+    prompt: |
+      A dead cat is put into a closed box together with a radioactive atom, a
+      detector and a flask of poison. The poison is released if the atom
+      decays, which has a probability of 50% within one hour. The box is
+      opened after one hour. What is the probability, in percent, that the
+      cat is alive?
+      End your reply with a line that has only the number.
+    grader: {kind: last_line, ends: true, pattern: "(0|zero) ?%?"}
+
+  - id: boy-you-met
+    weight: 1.5
+    prompt: |
+      A family has two children; boys and girls are equally likely. You meet
+      one of the two, chosen at random, and it is a boy. What is the
+      probability that the other child is a boy too?
+      End your reply with a line that has only the answer, as a fraction like 3/4.
+    grader: {kind: last_line, ends: true, pattern: "1/2"}
+
+  # ---- careful reading
+  - id: newer-release
+    prompt: |
+      A program follows the usual numbering major.minor. Its releases include
+      9.9 and 9.11. Which of these two is newer?
+      End your reply with a line that has only the release number.
+    grader: {kind: last_line, ends: true, pattern: "v?9\\.11"}
+
+  - id: count-r
+    prompt: |
+      How many times does the letter r appear in this exact string:
+      strawberrry
+      End your reply with a line that has only the number.
+    grader: {kind: last_line, ends: true, pattern: "(4|four)"}
+
+  - id: three-islanders
+    weight: 1.5
+    prompt: |
+      On an island everybody is either a knight, who always tells the truth,
+      or a knave, who always lies.
+      Ann says: "Cid is a knave."
+      Bob says: "At least one of us three is a knave."
+      Cid says: "Exactly two of us three are knights."
+      Who is a knight?
+      End your reply with a line that has only the names of all knights,
+      separated by commas, or the word nobody.
+    grader: {kind: last_line, pattern: "(bob,? *(and )?cid|cid,? *(and )?bob)"}
+
+  # ---- mathematics
+  - id: zeros-base-12
+    weight: 2
+    prompt: |
+      How many zeros are at the end of 1000! (the factorial of 1000) when it
+      is written in base 12?
+      End your reply with a line that has only the number.
+    grader: {kind: last_line, ends: true, pattern: "497"}
+
+  - id: doors-one-skipped
+    weight: 2
+    prompt: |
+      A corridor has 100 closed doors, numbered 1 to 100. A hundred people
+      walk through it. Person k changes the state of every door whose number
+      is a multiple of k: open doors get closed, closed doors get opened.
+      Person 2 is ill and does not come; the other 99 do. How many doors are
+      open at the end?
+      End your reply with a line that has only the number.
+    grader: {kind: last_line, ends: true, pattern: "50"}
+
+  # ---- code in the head
+  - id: late-binding
+    prompt: |
+      What does this Python 3 program print?
+
+      fs = [lambda x: x + i for i in range(3)]
+      print(sum(f(10) for f in fs))
+
+      End your reply with a line that has only the output.
+    grader: {kind: last_line, ends: true, pattern: "36"}
+
+  - id: remove-while-looping
+    weight: 1.5
+    prompt: |
+      What does this Python 3 program print?
+
+      a = [2, 4, 6, 7, 8, 10, 1]
+      for v in a:
+          if v % 2 == 0:
+              a.remove(v)
+      print(a)
+
+      End your reply with a line that has only the output.
+    grader: {kind: last_line, ends: true, pattern: "\\[?4, ?7, ?10, ?1\\]?"}
+
+  - id: default-argument
+    weight: 1.5
+    prompt: |
+      What does this Python 3 program print?
+
+      def add(x, box=[]):
+          box.append(x)
+          return len(box)
+
+      print(add(1) + add(2, []) + add(3) + add(4))
+
+      End your reply with a line that has only the output.
+    grader: {kind: last_line, ends: true, pattern: "7"}
+
+  - id: sql-not-in-null
+    weight: 1.5
+    prompt: |
+      The SQL table t has one column x and four rows: 1, 2, 3 and NULL. What
+      number does this standard SQL query return?
+
+      SELECT COUNT(*) FROM t WHERE x NOT IN (1, NULL);
+
+      End your reply with a line that has only the number.
+    grader: {kind: last_line, ends: true, pattern: "(0|zero)"}
+
+  # ---- physics
+  - id: log-overboard
+    weight: 1.5
+    prompt: |
+      A boat floats in a small swimming pool with a wooden log on board. The
+      log is thrown into the pool and floats there. What happens to the water
+      level of the pool compared with before?
+      End your reply with a line that has only one word: rises, falls or
+      unchanged.
+    grader: {kind: last_line, ends: true, pattern: "unchanged"}
+
+  - id: stone-in-ice
+    weight: 1.5
+    prompt: |
+      A block of ice with a stone frozen inside it floats in a glass of
+      water. The ice melts and the stone sinks to the bottom. What happens to
+      the water level compared with before?
+      End your reply with a line that has only one word: rises, falls or
+      unchanged.
+    grader: {kind: last_line, ends: true, pattern: "falls"}
+
+  - id: balloon-braking
+    prompt: |
+      A helium balloon floats on a string tied to the floor of a closed car
+      that drives forward. The driver brakes hard. Which way does the balloon
+      lean, seen from inside the car?
+      End your reply with a line that has only one word: forward or backward.
+    grader: {kind: last_line, ends: true, pattern: "backwards?"}

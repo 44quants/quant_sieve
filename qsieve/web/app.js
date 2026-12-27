@@ -56,6 +56,8 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "
 const scoreClass = s => s == null ? "" : s >= 70 ? "s-good" : s >= 40 ? "s-mid" : "s-bad";
 const fmtScore = s => s == null ? "–" : (Math.round(s * 10) / 10).toString();
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+// seconds until the first token: the smallest models answer faster than the rounding
+const fmtTtft = s => s == null ? "–" : s < 0.1 ? "<0.1" : s;
 const fmtDur = s => { s = Math.round(+s || 0);
   if (s < 60) return s + "s";
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
@@ -158,12 +160,12 @@ function transcriptEl(jsonStr) {
   return box.children.length ? box : null;
 }
 
-function toast(msg, kind = "ok") {
+function toast(msg, kind = "ok", ms = kind === "err" ? 8000 : 4000) {
   let box = $("#toasts");
   if (!box) document.body.append(box = el("div", { id: "toasts", role: "status" }));
   const t = el("div", { class: `notice ${kind}` }, msg);
   box.append(t);
-  setTimeout(() => t.remove(), kind === "err" ? 8000 : 4000);
+  setTimeout(() => t.remove(), ms);
 }
 
 // ---- styled tooltips: elements with data-tip get a floating tip on hover
@@ -220,6 +222,79 @@ function confirmBox(msg, { danger = false, ok = "confirm", title = "are you sure
           onclick: () => done(true) }, ok)));
     card.onclose = () => resolve(false);
   });
+}
+
+// Deletes a model for good. Shows first what would go and what stays, and asks
+// whether to export the results. Resolves true once it is gone.
+async function deleteModel(name) {
+  let p;
+  try { p = await api.get(`/api/models/${encodeURIComponent(name)}/removal`); }
+  catch (err) { toast(err.message, "err"); return false; }
+  return new Promise(resolve => {
+    let gone = false;
+    const n = p.results, some = n.runs + n.notes > 0;
+    const doomed = p.files.filter(f => !f.used_by.length), shared = p.files.filter(f => f.used_by.length);
+    const item = (what, ...info) => el("li", null, el("b", null, what), " ", info);
+    const filesToo = el("input", { type: "checkbox" });
+    filesToo.checked = true;
+    const go = async (withExport, btn) => {
+      const all = [...foot.querySelectorAll("button")];
+      all.forEach(b => b.disabled = true);
+      const label = btn.textContent;
+      btn.textContent = "deleting…";
+      try {
+        const r = await api.del(`/api/models/${encodeURIComponent(p.name)}?export=${withExport}&files=${filesToo.checked}`);
+        gone = true;
+        forgetModel(p);
+        close();
+        toast(`${p.name} deleted` + (r.export ? `\nresults saved in ${r.export}` : ""), "ok", r.export ? 15000 : 4000);
+        if (r.not_deleted.length) toast("could not delete\n" + r.not_deleted.join("\n"), "err");
+      } catch (err) {
+        toast(err.message, "err");
+        all.forEach(b => b.disabled = false);
+        btn.textContent = label;
+      }
+    };
+    const cancel = el("button", { type: "button", onclick: () => close() }, "cancel");
+    const foot = el("div", { class: "btn-row", style: "justify-content:flex-end" }, cancel);
+    if (!p.busy) foot.append(...(some
+      ? [el("button", { type: "button", class: "danger", onclick: e => go(false, e.target) }, "delete without export"),
+         el("button", { type: "button", class: "danger solid", onclick: e => go(true, e.target) }, "export, then delete")]
+      : [el("button", { type: "button", class: "danger solid", onclick: e => go(false, e.target) }, "delete")]));
+    const { card, close } = showModal(
+      el("div", { class: "modal-head" }, el("div", { style: "font-weight:600;overflow-wrap:anywhere" }, `Delete ${p.name}?`)),
+      p.busy ? el("p", { class: "notice error" }, `Not possible now: ${p.busy}.`) : null,
+      el("p", null, "This goes for good:"),
+      el("ul", { class: "gone-list" },
+        p.tags.length ? item("the model in ollama", p.tags.join(", "),
+          p.weights_kept_for.length ? ` (its weights stay: ${p.weights_kept_for.join(", ")} uses them)` : `, ${p.size_gb} GB`) : null,
+        p.config_entry ? item("its entry in config.toml") : null,
+        doomed.length ? el("li", null, el("label", { class: "gone-files" }, filesToo, el("span", null,
+          el("b", null, plural(doomed.length, "model file")), ` ${gb(doomed)}`,
+          doomed.map(f => el("div", { class: "mono dim" }, f.path))))) : null,
+        some ? item("all its results", [plural(n.runs, "run"), plural(n.cases, "answer"),
+          n.notes ? plural(n.notes, "note") : null].filter(Boolean).join(", ")) : null),
+      shared.length ? el("p", { class: "dim small" }, "Stays, because ", [...new Set(shared.flatMap(f => f.used_by))].join(", "),
+        " uses it: ", shared.map(f => el("div", { class: "mono" }, f.path))) : null,
+      p.config_entry && !p.files.length ? el("p", { class: "dim small" },
+        "QuantSieve does not know where its model file is, so that stays on the disk. ",
+        el("code", null, "files = [\"…\"]"), " in its config.toml entry would tell.") : null,
+      some && !p.busy ? el("p", null, "Export the results first? You get a zip with a readable report, a table and all raw data.") : null,
+      foot);
+    cancel.focus();
+    card.onclose = () => resolve(gone);
+  });
+}
+const gb = files => { const v = files.reduce((a, f) => a + f.size_gb, 0); return v >= 0.1 ? `${+v.toFixed(1)} GB` : "under 0.1 GB"; };
+
+// what this page itself remembers about a deleted model
+function forgetModel(p) {
+  _models = null;
+  for (const n of [p.name, ...p.tags]) {
+    lbFilter.models?.delete(n);
+    try { if (localStorage.getItem("qs-judge") === n) localStorage.removeItem("qs-judge"); } catch { /* private mode */ }
+  }
+  if (lbFilter.models && !lbFilter.models.size) lbFilter.models = null;
 }
 
 // model notes — free remarks + the gathered human/judge case-note feed
@@ -288,23 +363,37 @@ async function notesModal(model) {
 }
 
 // leaderboard cell → test details + rerun
-let _modelsCache = null;
-async function ollamaModels() {
-  if (!_modelsCache) _modelsCache = (await api.get("/api/models")).models.map(m => m.name);
-  return _modelsCache;
+let _models = null, _modelsAt = 0;
+// what every engine offers: {models, missing, ollama}. Kept for a few seconds,
+// so that opening one cell after the other does not ask each time.
+async function modelList() {
+  if (!_models || Date.now() - _modelsAt > 15000) {
+    _models = await api.get("/api/models"); _modelsAt = Date.now();
+  }
+  return _models;
 }
+const canRun = m => m.engine === "ollama" || m.runnable;
+const SERVER_STATE = {
+  ready: ["running", "up and answering"],
+  loading: ["loading", "reading its weights"],
+  down: ["starts on demand", "not running; a run starts it and stops it again"],
+  other: ["starts on demand", "its address serves another model now; a run swaps them"],
+};
+const serverState = m => canRun(m) ? SERVER_STATE[m.state]
+  : ["not running", "start it yourself, or give its entry in config.toml a 'start' command"];
+const modelHref = name => "#/model/" + encodeURIComponent(name);
 
 async function cellModal(m, t, cell, lbModels) {
   const { card, close: _close } = showModal(el("div", { class: "loading" }, "loading…"));
   const close = () => { clearInterval(poll); _close(); };
-  const models = await ollamaModels().catch(() => []);
+  const models = await modelList().then(d => d.models.filter(canRun).map(x => x.name)).catch(() => []);
   let curModel = m.model;
 
   const modelSel = el("select", { style: "width:auto;flex:1 1 200px;min-width:0" },
     models.length ? models.map(name => el("option", { value: name, selected: name === m.model || null }, name))
                   : el("option", { value: m.model }, m.model));
   if (!models.includes(m.model) && models.length)
-    modelSel.prepend(el("option", { value: m.model, selected: true }, m.model + " (not in ollama)"));
+    modelSel.prepend(el("option", { value: m.model, selected: true }, m.model + " (not available)"));
 
   const cellFor = name =>
     cell && name === m.model ? cell : (lbModels?.find(x => x.model === name)?.tests[t?.id] ?? null);
@@ -634,13 +723,13 @@ function connectBus() {
   let lost = false;
   bus.onerror = () => {
     lost = true;
-    const n = $("#ollama-status");
+    const n = $("#engine-status");
     n.textContent = "daemon unreachable — retrying"; n.className = "nav-right down";
   };
   bus.onopen = () => {
     if (!lost) return;
     lost = false;
-    checkOllama();
+    checkEngines();
     // whatever happened meanwhile, this page did not hear about it
     busListeners.forEach(fn => fn({ type: "resync" }));
   };
@@ -666,14 +755,20 @@ async function refreshReviewBadge() {
   } catch {}
 }
 
-async function checkOllama() {
-  const n = $("#ollama-status");
+async function checkEngines() {
+  const n = $("#engine-status");
   try {
-    const { models } = await api.get("/api/models");
-    n.textContent = `ollama · ${plural(models.length, "model")}`;
-    n.className = "nav-right ok";
+    const { models, ollama } = await api.get("/api/models");
+    const servers = models.filter(m => m.engine !== "ollama");
+    const up = servers.filter(m => m.state === "ready" || m.state === "loading");
+    const parts = [ollama.up ? `ollama ${models.length - servers.length}` : "ollama unreachable"];
+    if (servers.length) parts.push(`servers ${servers.length}`);
+    n.textContent = parts.join(" · ");
+    n.className = "nav-right " + (ollama.up || up.length ? "ok" : "down");
+    n.dataset.tip = up.length ? up.map(m => `${m.engine}: ${m.name} ${SERVER_STATE[m.state][0]}`).join(" · ")
+      : servers.length ? "models per engine; no server is running now" : "models in ollama";
   } catch {
-    n.textContent = "ollama unreachable";
+    n.textContent = "daemon unreachable";
     n.className = "nav-right down";
   }
 }
@@ -843,15 +938,15 @@ async function viewDashboard() {
       orient: hq.get("orient") === "v" ? "v" : "h" };
   }
 
-  const [lb, tdata, liveModels, pacerD] = await Promise.all([
+  const [lb, tdata, missing, pacerD] = await Promise.all([
     api.get("/api/leaderboard"), api.get("/api/tests"),
-    ollamaModels().catch(() => []),
+    modelList().then(d => new Set(d.missing.map(m => m.name))).catch(() => new Set()),
     api.get("/api/pacer").catch(() => ({ pacer: {} }))]);
   const pacer = pacerD.pacer || {};
-  // names with results but absent from ollama — renamed or deleted upstream
-  const gone = name => liveModels.length > 0 && !liveModels.includes(name);
+  // names with results that no engine offers any more — renamed or deleted
+  const gone = name => missing.has(name);
   const goneMark = () => el("span", { class: "gone-mark",
-    "data-tip": "not in ollama — renamed or deleted; relink or archive it on the Launch tab" }, "†");
+    "data-tip": "no engine has this model any more — relink or delete its results on the Launch tab" }, "†");
   const tests = tdata.tests;
   const testsById = new Map(tests.map(t => [t.id, t]));
   const cats = {};
@@ -930,21 +1025,16 @@ async function viewDashboard() {
 
   // aggregate category + overall per model over *visible* tests only
   const visibleIds = new Set();
+  let nTests = 0;          // visible tests that any model has run
   const agg = m => {
-    const byCat = {};
-    for (const [tid, cell] of Object.entries(m.tests)) {
-      if (!visibleIds.has(tid)) continue;
-      (byCat[cell.category] = byCat[cell.category] || []).push(cell.score);
-    }
-    const catAvg = {};
-    for (const [c, arr] of Object.entries(byCat)) {
-      const vals = arr.filter(v => v != null);
-      catAvg[c] = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-    }
-    const allCat = Object.values(catAvg).filter(v => v != null);
-    const overall = allCat.length ? allCat.reduce((a, b) => a + b, 0) / allCat.length : null;
-    return { catAvg, overall };
+    const s = scoresOf(m, visibleIds);
+    return { ...s, partial: s.ran < ENOUGH * nTests };
   };
+  const byOverall = (a, b) => agg(a).partial - agg(b).partial
+    || (agg(b).overall ?? -1) - (agg(a).overall ?? -1) || a.model.localeCompare(b.model);
+  const partialMark = m => { const s = agg(m);
+    return s.partial ? el("span", { class: "chip partial", "data-tip":
+      `ran ${s.ran} of ${nTests} tests, so its overall score does not compare with the others` }, `${s.ran}/${nTests}`) : null; };
 
   // Speedtest column — projected lap over the visible tests: the model's real
   // wall-clock where it ran a test, the field median where it didn't (~ marks
@@ -992,7 +1082,21 @@ async function viewDashboard() {
     tip: showTipAt,
   });
   app.prepend(sieve.el);
-  app.append(tblBox);
+  const tradeBox = el("div");
+  app.append(tblBox, tradeBox);
+
+  function paintTradeoff(visModels) {
+    tradeBox.innerHTML = "";
+    const pts = visModels.map(m => {
+      const own = Object.entries(m.tests).filter(([tid, c]) => visibleIds.has(tid) && c.time_ms != null);
+      const n = own.reduce((a, [, c]) => a + c.n, 0);
+      return { name: m.model, y: agg(m).overall, partial: agg(m).partial, engine: engineOf(m.meta || {}),
+               s: n ? own.reduce((a, [, c]) => a + c.time_ms, 0) / n / 1000 : null,
+               tps: m.perf?.avg_tps ?? null, n: own.length };
+    });
+    const c = tradeoffChart(pts);
+    if (c) tradeBox.append(c);
+  }
 
   function applyFilter() {
     visibleIds.clear();
@@ -1003,24 +1107,25 @@ async function viewDashboard() {
     }));
     curCols = colTests;
     const nVis = colTests.length;
+    nTests = new Set(lb.models.flatMap(m => Object.keys(m.tests).filter(t => visibleIds.has(t)))).size;
     const visModels = lbFilter.models === null
       ? lb.models : lb.models.filter(m => lbFilter.models.has(m.model));
     bar.countEl.textContent = `${nVis}/${tests.length} tests · ${visModels.length}/${lb.models.length} models`;
     bar.clearBtn.style.display = (nVis !== tests.length || lbFilter.q.trim() || Object.keys(lbFilter.sel).length || lbFilter.models !== null) ? "" : "none";
     syncURL();
     tblBox.innerHTML = "";
-    sieve.set(visModels.map(m => ({ model: m.model, overall: agg(m).overall,
+    sieve.set(visModels.slice().sort(byOverall).map(m => ({ model: m.model, overall: agg(m).overall, partial: agg(m).partial,
         cells: Object.entries(m.tests).filter(([tid]) => visibleIds.has(tid))
           .map(([test, c]) => ({ test, group: c.category.split("/")[0], n: c.n, score: c.score })) }))
-      .filter(m => m.cells.length)
-      .sort((a, b) => (b.overall ?? -1) - (a.overall ?? -1)));
+      .filter(m => m.cells.length));
     if (!visModels.length) {
       tblBox.append(el("div", { class: "card", style: "text-align:center;padding:30px" },
         el("p", { class: "dim" }, "No models selected — toggle some in the model chips above.")));
       return;
     }
-    if (lbFilter.orient === "v") return renderVertical(colTests, visModels);
-    renderHorizontal(colTests, visModels);
+    if (lbFilter.orient === "v") renderVertical(colTests, visModels);
+    else renderHorizontal(colTests, visModels);
+    paintTradeoff(visModels);
   }
 
   // ================================================== horizontal: models as rows
@@ -1031,7 +1136,7 @@ async function viewDashboard() {
     const cols = [
       { key: "model", label: "model" },
       { key: "quant", label: "quant", cls: "hide-sm" },
-      { key: "params", label: "params", cls: "num hide-sm", title: "total parameters reported by ollama — can differ from the size in the tag name" },
+      { key: "params", label: "params", cls: "num hide-sm", title: "total parameters as the engine reports them — can differ from the size in the name" },
       { key: "tps", label: "t/s", cls: "num hide-sm", title: "mean tokens/second (eval speed)" },
       { key: "ttft", label: "ttft s", cls: "num hide-sm", title: "mean time to first token, seconds" },
       { key: "overall", label: "overall", cls: "num", title: "mean of category means over visible tests" },
@@ -1088,6 +1193,7 @@ async function viewDashboard() {
       visModels.slice().sort((a, b) => {
         const av = sortVal(a, lbSort.key), bv = sortVal(b, lbSort.key);
         if (av == null && bv == null) return a.model.localeCompare(b.model);
+        if (lbSort.key === "overall" && agg(a).partial !== agg(b).partial) return agg(a).partial - agg(b).partial;
         if (av == null) return 1;   // empty cells always sink to the bottom
         if (bv == null) return -1;
         const d = typeof av === "string" ? av.localeCompare(bv) : av - bv;
@@ -1095,14 +1201,15 @@ async function viewDashboard() {
       }).forEach(m => {
         const { overall } = agg(m);
         const tr = el("tr", null,
-          el("td", { class: "pick mcell", "data-tip": m.model + " — click to see every test" }, el("span", { class: "model-name" }, m.model),
+          el("td", { class: "pick mcell", "data-tip": m.model + " — click for everything about this model" }, el("span", { class: "model-name" }, m.model),
             gone(m.model) ? goneMark() : null),
-          el("td", { class: "hide-sm pick" }, el("span", { class: "chip" }, m.meta?.quantization_level || "?")),
+          el("td", { class: "hide-sm pick" }, el("span", { class: "chip", "data-tip": "ran on " + engineOf(m.meta || {}) }, m.meta?.quantization_level || "?")),
           el("td", { class: "num dim hide-sm pick" }, m.meta?.parameter_size || "?"),
           el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_tps ?? "–"),
-          el("td", { class: "num dim hide-sm pick" }, m.perf?.avg_ttft_s ?? "–"),
+          el("td", { class: "num dim hide-sm pick" }, fmtTtft(m.perf?.avg_ttft_s)),
           el("td", { class: "num overall pick", "data-tip": "mean of category means over visible tests" },
-            el("span", { class: "score-num " + scoreClass(overall) }, fmtScore(overall))),
+            el("span", { class: "part-row" }, partialMark(m),
+              el("span", { class: "score-num " + (agg(m).partial ? "dim" : scoreClass(overall)) }, fmtScore(overall)))),
           colTests.map(ct => {
             const cell = m.tests[ct.id];
             const td = el("td", { class: "num lb-cell" + (ct.first ? " cat-first" : ""),
@@ -1120,12 +1227,8 @@ async function viewDashboard() {
             td.onclick = e => { e.stopPropagation(); location.hash = "#/speedtest"; };
             return td;
           })());
-        tr.dataset.tip = "click to spotlight this model in the vertical view";
-        tr.onclick = () => {
-          lbFilter.models = new Set([m.model]);
-          lbFilter.orient = "v";
-          paintOrient(); paintModelChips(); applyFilter();
-        };
+        tr.dataset.tip = "click for everything about this model";
+        tr.onclick = () => { location.hash = modelHref(m.model); };
         tbody.append(tr);
       });
     }
@@ -1138,8 +1241,7 @@ async function viewDashboard() {
   // ================================================== vertical: tests as rows
   function renderVertical(colTests, visModels) {
     // columns: selected models, best overall first
-    const models = visModels.slice().sort((a, b) =>
-      (agg(b).overall ?? -1) - (agg(a).overall ?? -1) || a.model.localeCompare(b.model));
+    const models = visModels.slice().sort(byOverall);
     // a horizontal-mode sort key (overall, test-id, tps…) is meaningless here —
     // default rows to the best model's scores, and show its arrow
     if (lbSort.key !== "test" && !models.some(m => m.model === lbSort.key))
@@ -1195,8 +1297,8 @@ async function viewDashboard() {
         el("th", null, "overall"),
         models.map(m => {
           const v = agg(m).overall;
-          return el("td", { class: "num" },
-            el("span", { class: "score-num " + scoreClass(v) }, fmtScore(v)));
+          return el("td", { class: "num" }, el("span", { class: "part-row" }, partialMark(m),
+            el("span", { class: "score-num " + (agg(m).partial ? "dim" : scoreClass(v)) }, fmtScore(v))));
         })));
       const groups = [];
       colTests.forEach(ct => {
@@ -1253,6 +1355,240 @@ async function viewDashboard() {
   busListeners.add(onDone);
   routeCleanup = () => busListeners.delete(onDone);
 
+}
+
+// ---------------------------------------------------------- scoring
+// Test scores (weighted) make a category, categories make the overall score.
+// `ran` is how many of the tests in sight the model has a score for.
+function scoresOf(m, visible) {
+  const by = {};
+  let ran = 0;
+  for (const [tid, c] of Object.entries(m?.tests || {})) {
+    if (visible && !visible.has(tid)) continue;
+    ran++;
+    const k = by[c.category] = by[c.category] || { sum: 0, w: 0 };
+    if (c.score != null) { k.sum += c.score * (c.weight ?? 1); k.w += c.weight ?? 1; }
+  }
+  const catAvg = {};
+  for (const [c, k] of Object.entries(by)) catAvg[c] = k.w ? k.sum / k.w : null;
+  const all = Object.values(catAvg).filter(v => v != null);
+  return { catAvg, ran, overall: all.length ? all.reduce((a, b) => a + b, 0) / all.length : null };
+}
+// Three easy tests must not beat a full set, so a model that ran less than
+// this share of the tests is listed after those that ran them.
+const ENOUGH = 0.8;
+
+// ---------------------------------------------------------- quality vs speed
+const engineOf = meta => meta.engine ? `${meta.engine} ${meta.engine_version || ""}`.trim()
+  : meta.ollama_version ? "ollama " + meta.ollama_version : "ollama";
+
+const svg = (tag, attrs, ...kids) => {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null) n.setAttribute(k, v);
+  kids.flat().forEach(k => k != null && n.append(k));
+  return n;
+};
+
+// One dot per model. The line joins the models that no other one beats on
+// both counts, so everything below it has a better choice.
+let tradeAxis = "s";
+function tradeoffChart(all) {
+  const AX = {
+    s: { get: p => p.s, better: -1, label: "average time per case", tick: v => v < 60 ? `${v}s` : `${v / 60}m`,
+         ticks: [0.5, 1, 2, 5, 10, 20, 60, 120, 300, 600, 1200], tip: p => `${fmtDur(p.s)} per case` },
+    tps: { get: p => p.tps, better: 1, label: "writing speed, tokens per second", tick: v => String(v),
+           ticks: [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000], tip: p => `${p.tps} tok/s` },
+  };
+  if (all.filter(p => p.y != null && p.s).length < 2) return null;
+  const holder = el("div", { class: "trade" });
+  const btns = Object.entries({ s: "time per case", tps: "tokens per second" }).map(([k, lab]) => {
+    const b = el("button", { type: "button", class: "chip facet-chip" + (tradeAxis === k ? " on" : "") }, lab);
+    b.onclick = () => { tradeAxis = k; btns.forEach(x => x.classList.toggle("on", x === b)); paint(); };
+    return b;
+  });
+  const card = el("div", { class: "card", style: "margin-top:14px" },
+    el("div", { class: "trade-head" },
+      el("h2", { style: "margin:0" }, "quality against speed"), el("span", { class: "grow" }), btns),
+    el("p", { class: "dim small" },
+      "The line joins the best choices: no other model is both better and faster. A hollow dot ran only part of the tests. Models that think write a lot before they answer, so time per case says more than tokens per second."),
+    holder);
+
+  function paint() {
+    const ax = AX[tradeAxis];
+    const pts = all.filter(p => p.y != null && ax.get(p) > 0);
+    const W = Math.max(320, Math.min(1420, holder.clientWidth || 900)), H = W < 600 ? 320 : 380;
+    const M = { l: 40, r: 24, t: 14, b: 42 };
+    holder.innerHTML = "";
+    if (!pts.length) { holder.append(el("p", { class: "dim" }, "No timing data yet.")); return; }
+    const lx = pts.map(p => Math.log10(ax.get(p)));
+    let lo = Math.min(...lx), hi = Math.max(...lx);
+    const pad = Math.max(0.08, (hi - lo) * 0.08); lo -= pad; hi += pad;
+    const X = v => {                       // the better end is always on the right
+      const f = (Math.log10(v) - lo) / (hi - lo);
+      return M.l + (ax.better > 0 ? f : 1 - f) * (W - M.l - M.r);
+    };
+    const Y = v => M.t + (1 - v / 100) * (H - M.t - M.b);
+    const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img",
+      "aria-label": `Overall score against ${ax.label}` });
+    [0, 25, 50, 75, 100].forEach(v => s.append(
+      svg("line", { x1: M.l, x2: W - M.r, y1: Y(v), y2: Y(v), class: "ax-grid" }),
+      svg("text", { x: M.l - 8, y: Y(v) + 4, "text-anchor": "end", class: "ax-txt" }, v)));
+    ax.ticks.filter(v => Math.log10(v) > lo && Math.log10(v) < hi).forEach(v => s.append(
+      svg("text", { x: X(v), y: H - M.b + 18, "text-anchor": "middle", class: "ax-txt" }, ax.tick(v))));
+    s.append(svg("text", { x: W - M.r, y: H - 6, "text-anchor": "end", class: "ax-txt" }, ax.label + " — faster to the right"));
+
+    const best = pts.slice().sort((a, b) => X(ax.get(b)) - X(ax.get(a)) || b.y - a.y);
+    let top = -1; const front = [];
+    best.forEach(p => { if (p.y > top && !p.partial) { top = p.y; front.push(p); } });
+    if (front.length > 1) s.append(svg("polyline", { class: "trade-front",
+      points: front.map(p => `${X(ax.get(p))},${Y(p.y)}`).join(" ") }));
+
+    // labels: right of the dot, or wherever nothing is in the way
+    const boxes = pts.map(p => ({ x: X(ax.get(p)) - 8, y: Y(p.y) - 8, w: 16, h: 16 }));
+    const hit = b => boxes.some(o => b.x < o.x + o.w && b.x + b.w > o.x && b.y < o.y + o.h && b.y + b.h > o.y);
+    front.concat(pts.filter(p => !front.includes(p))).forEach(p => {
+      const x = X(ax.get(p)), y = Y(p.y), name = p.name.replace(/^.*\//, "").replace(/-instruct|-it|-q\d_K_M|:latest/g, "");
+      const w = name.length * 6.7 + 4;
+      const spot = [[12, 4, "start"], [-12, 4, "end"], [0, -13, "middle"], [0, 21, "middle"],
+                    [12, -11, "start"], [-12, -11, "end"], [12, 19, "start"], [-12, 19, "end"]]
+        .map(([dx, dy, a]) => ({ dx, dy, a, b: {
+          x: x + dx - (a === "end" ? w : a === "middle" ? w / 2 : 0), y: y + dy - 11, w, h: 14 } }))
+        .find(c => c.b.x > M.l && c.b.x + w < W - 4 && c.b.y > 0 && c.b.y + 14 < H - M.b && !hit(c.b));
+      const g = svg("g", { class: "trade-pt" + (front.includes(p) ? " front" : p.partial ? " part" : ""), tabindex: 0 },
+        svg("circle", { cx: x, cy: y, r: 16, fill: "transparent" }),
+        svg("circle", { cx: x, cy: y, r: 6, class: "dot" }),
+        spot ? svg("text", { x: x + spot.dx, y: y + spot.dy, "text-anchor": spot.a }, name) : null);
+      if (spot) boxes.push(spot.b);
+      const tip = () => showTipAt(`${p.name} · overall ${fmtScore(p.y)} · ${ax.tip(p)} · ${plural(p.n, "test")}${p.partial ? " only" : ""} · ${p.engine}`,
+        s.getBoundingClientRect().left + x, s.getBoundingClientRect().top + y);
+      g.addEventListener("mouseenter", tip); g.addEventListener("focus", tip);
+      g.addEventListener("mouseleave", () => showTipAt(null)); g.addEventListener("blur", () => showTipAt(null));
+      g.addEventListener("click", () => { showTipAt(null); location.hash = modelHref(p.name); });
+      g.addEventListener("keydown", e => { if (e.key === "Enter") location.hash = modelHref(p.name); });
+      s.append(g);
+    });
+    holder.append(s);
+  }
+  requestAnimationFrame(paint);
+  return card;
+}
+
+// what a run took from the machine, in words
+function costLine(t) {
+  if (!t.gpu_watt_avg && !t.vram_gb) return null;
+  const bits = [
+    t.vram_gb ? ["video memory", `${t.vram_gb} GB`, "the most it held at once, without what the desktop uses"] : null,
+    t.ram_gb >= 1 ? ["RAM", `${t.ram_gb} GB`, "how much free memory went down"] : null,
+    t.gpu_watt_avg ? ["GPU power", `${t.gpu_watt_avg} W`, `average over the run, peak ${t.gpu_watt_max} W, all GPUs together`] : null,
+    t.gpu_wh ? ["GPU energy", t.gpu_wh >= 1000 ? `${(t.gpu_wh / 1000).toFixed(1)} kWh` : `${t.gpu_wh} Wh`, "for the whole run"] : null,
+    t.gpu_mhz_max ? ["GPU clock", `${t.gpu_mhz_max} MHz`, `the highest seen; it tells whether a clock limit was on. Hottest: ${t.gpu_temp_max}°C`] : null,
+  ].filter(Boolean);
+  return el("div", { class: "cost" }, bits.map(([k, v, tip]) =>
+    el("span", { "data-tip": tip }, el("span", { class: "dim" }, k + " "), v)));
+}
+
+// ---------------------------------------------------------- one model
+async function viewModel(name) {
+  setActiveNav("dash");
+  app.innerHTML = "";
+  const [p, lb] = await Promise.all([
+    api.get(`/api/models/${encodeURIComponent(name)}/profile`), api.get("/api/leaderboard")]);
+  const median = a => { a = a.slice().sort((x, y) => x - y); const m = a.length >> 1;
+    return !a.length ? null : a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2; };
+
+  const catsOf = m => scoresOf(m).catAvg, overall = m => scoresOf(m).overall;
+  const nTests = new Set(lb.models.flatMap(m => Object.keys(m.tests))).size;
+  const whole = m => scoresOf(m).ran >= ENOUGH * nTests;
+  const me = lb.models.find(m => m.model === name);
+  const rank = lb.models.map(m => ({ m, o: overall(m) })).filter(x => x.o != null && whole(x.m)).sort((a, b) => b.o - a.o);
+  const place = rank.findIndex(x => x.m === me) + 1;
+  const meta = me?.meta || JSON.parse(p.runs[0]?.model_meta_json || "{}");
+
+  app.append(el("div", { class: "page-head" },
+    el("h1", null, name), el("span", { class: "grow" }),
+    el("a", { class: "btn", href: "#/?orient=v&models=" + encodeURIComponent(name) }, "all tests"),
+    el("button", { type: "button", onclick: () => notesModal(name) }, "notes"),
+    el("a", { class: "btn", href: `/api/models/${encodeURIComponent(name)}/export`, download: "",
+      "data-tip": "all results of this model as a zip: a readable report, a table, all raw data" }, "export"),
+    el("button", { type: "button", class: "danger",
+      onclick: async () => { if (await deleteModel(name)) location.hash = "#/"; } }, "delete"),
+    el("a", { class: "btn primary", href: "#/launch?models=" + encodeURIComponent(name) }, "run tests")));
+  app.append(el("div", { class: "facet-row", style: "margin-bottom:14px" },
+    [["engine", engineOf(meta)], ["", meta.quantization_level], ["", meta.parameter_size && meta.parameter_size + " parameters"],
+     ["", meta.size_gb && meta.size_gb + " GB"], ["", meta.context_length && Math.round(meta.context_length / 1024) + "k context"]]
+      .filter(([, v]) => v).map(([c, v]) => el("span", { class: "chip " + c }, v))));
+
+  const cs = p.cases;
+  if (!cs.length) {
+    app.append(el("div", { class: "card empty-state" }, el("div", { class: "empty-title" }, "No finished run yet")));
+  }
+  const done = cs.filter(c => c.duration_ms != null);
+  const chars = cs.reduce((a, c) => a + c.thinking_chars + c.answer_chars, 0);
+  const think = chars ? cs.reduce((a, c) => a + c.thinking_chars, 0) / chars * 100 : 0;
+  const late = cs.filter(c => c.status === "timeout").length;
+  const cut = cs.filter(c => c.done_reason === "length").length;
+  const loops = cs.filter(c => c.done_reason === "loop").length;
+  // the largest run says most about what the model needs
+  const costly = p.runs.filter(r => r.status === "completed").map(r => ({ r, t: JSON.parse(r.telemetry_json || "{}") }))
+    .filter(x => x.t.gpu_wh).sort((a, b) => b.r.n_cases - a.r.n_cases)[0];
+  const tile = (label, value, sub, cls) => value == null ? null : el("div", { class: "tile" },
+    el("div", { class: "tile-l" }, label), el("div", { class: "tile-v " + (cls || "") }, value), el("div", { class: "tile-s" }, sub || ""));
+  const r1 = v => v == null ? null : v >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
+  if (cs.length) app.append(el("div", { class: "tiles" },
+    tile("overall", fmtScore(overall(me)), place ? `place ${place} of ${rank.length}` : `ran ${scoresOf(me).ran} of ${nTests} tests, no place yet`, scoreClass(overall(me))),
+    tile("cases fully solved", `${cs.filter(c => c.score >= 99.5).length}/${cs.length}`, [late ? plural(late, "timeout") : null, cut ? `${cut} cut off` : null, loops ? `${loops} stuck in a loop` : null].filter(Boolean).join(" · ") || "every case got an answer"),
+    tile("writing speed", r1(median(cs.map(c => c.tps).filter(Boolean))), "tokens per second, median"),
+    tile("reading speed", r1(median(cs.map(c => c.prompt_tps).filter(Boolean))), "tokens per second, median"),
+    tile("time per case", done.length ? fmtDur(median(done.map(c => c.duration_ms)) / 1000) : null, done.length ? `median · longest ${fmtDur(Math.max(...done.map(c => c.duration_ms)) / 1000)}` : ""),
+    tile("thinking", Math.round(think) + "%", "of all text it wrote in chat tests"),
+    costly ? tile("video memory", costly.t.vram_gb + " GB", costly.t.ram_gb >= 1 ? `and ${costly.t.ram_gb} GB of RAM` : "most at once") : null,
+    costly ? tile("GPU energy", r1(costly.t.gpu_wh / costly.r.n_done) + " Wh", `per case · ${costly.t.gpu_watt_avg} W on average`) : null));
+
+  // ---- category bars, with the other models' median as a mark
+  const mine = catsOf(me), others = lb.models.filter(m => m !== me).map(catsOf);
+  const cats = Object.keys(mine).filter(c => mine[c] != null).sort((a, b) => mine[b] - mine[a]);
+  if (cats.length) app.append(el("div", { class: "card" },
+    el("h2", { style: "margin-top:0" }, "strengths"),
+    el("p", { class: "dim small" }, "Score per category. The mark shows the median of the other models."),
+    el("div", { class: "cbars" }, cats.map(c => {
+      const f = median(others.map(o => o[c]).filter(v => v != null));
+      return el("a", { class: "cbar", href: `#/?orient=v&models=${encodeURIComponent(name)}`,
+        "data-tip": `${c}: ${fmtScore(mine[c])}` + (f != null ? ` · other models, median ${fmtScore(f)}` : "") },
+        el("span", { class: "cbar-n" }, c),
+        el("span", { class: "cbar-t" }, el("span", { class: "cbar-f", style: `width:${mine[c]}%` }),
+          f != null ? el("span", { class: "cbar-m", style: `left:${f}%` }) : null),
+        el("span", { class: "cbar-v" }, fmtScore(mine[c])));
+    }))));
+
+  // ---- where it differs from the others
+  const known = cs.filter(c => c.field_n >= 3 && c.score != null && c.field_mean != null)
+    .map(c => ({ ...c, d: c.score - c.field_mean }));
+  const row = c => el("a", { class: "sur-row", href: `#/run/${c.run_id}?test=${encodeURIComponent(c.test_id)}` },
+    el("span", { class: "mono" }, `${c.test_id}/${c.case_id}`),
+    el("span", { class: "num" }, el("b", { class: scoreClass(c.score) }, fmtScore(c.score)),
+      el("span", { class: "dim" }, ` others ${fmtScore(c.field_mean)}`)));
+  const list = (title, sub, items, none) => el("div", { class: "card" },
+    el("h2", { style: "margin-top:0" }, title), el("p", { class: "dim small" }, sub),
+    items.length ? items.map(row) : el("p", { class: "dim" }, none));
+  if (known.length) app.append(el("div", { class: "two" },
+    list("better than the rest", "Cases where it beats the other models' average the most.",
+      known.filter(c => c.d >= 25).sort((a, b) => b.d - a.d).slice(0, 8), "None: it solves what the others solve."),
+    list("weaker than the rest", "Cases where it falls behind the most. Worth a look before you rely on it.",
+      known.filter(c => c.d <= -25).sort((a, b) => a.d - b.d).slice(0, 8), "None.")));
+
+  app.append(el("h2", null, "runs"), el("div", { class: "card table-scroll" }, el("table", null,
+    el("thead", null, el("tr", null, ["started", "status", "cases", "took", "engine", "cost"].map(h => el("th", null, h)))),
+    el("tbody", null, p.runs.slice(0, 40).map(r => {
+      const took = r.started_at && r.finished_at ? fmtDur((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000) : "–";
+      const t = JSON.parse(r.telemetry_json || "{}");
+      const tr = el("tr", { style: "cursor:pointer" },
+        el("td", { class: "mono" }, fmtWhen(r.created_at)), el("td", null, el("span", { class: "status " + r.status }, r.status)),
+        el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`), el("td", { class: "mono dim" }, took),
+        el("td", { class: "dim" }, engineOf(JSON.parse(r.model_meta_json || "{}"))),
+        el("td", { class: "dim" }, r.error || (t.gpu_wh ? `${t.gpu_wh} Wh · ${t.vram_gb} GB` : "–")));
+      tr.onclick = () => { location.hash = "#/run/" + r.id; };
+      return tr;
+    })))));
 }
 
 // ---------------------------------------------------------- tests list
@@ -1442,7 +1778,7 @@ function viewTestNew(editId) {
 
   // meta form
   [["id", "kebab-case-id", "text"], ["name", "Human readable name", "text"],
-   ["description", "What does this test measure?", "text"], ["category", "e.g. polish/grammar or logic", "text"]]
+   ["description", "What does this test measure?", "text"], ["category", "e.g. polish/gramatyka or logic", "text"]]
     .forEach(([k, ph]) => {
       const inp = el("input", { placeholder: ph });
       metaInputs[k] = inp;
@@ -1458,7 +1794,7 @@ function viewTestNew(editId) {
   const labelsInp = el("input", { placeholder: "domain: linguistics; lang: pl  (key: v1, v2; …)" });
   metaInputs.labels = labelsInp;
   const runnerSel = el("select", null,
-    el("option", { value: "ollama" }, "ollama — prompt/response"),
+    el("option", { value: "chat" }, "chat — prompt/response"),
     el("option", { value: "opencode" }, "opencode — agentic task"));
   metaInputs.runner = runnerSel;
   left.append(el("div", { class: "form-row" },
@@ -1706,7 +2042,7 @@ function viewTestNew(editId) {
     metaInputs.category.value = s.category || "general";
     tagsInp.value = (s.tags || []).join(", ");
     setLabels(s.labels);
-    runnerSel.value = s.runner || "ollama";
+    runnerSel.value = s.runner || "chat";
     dTemp.value = s.defaults?.temperature ?? 0;
     dSeed.value = s.defaults?.seed ?? 42;
     dCtx.value = s.defaults?.num_ctx ?? 8192;
@@ -1787,7 +2123,7 @@ function viewTestNew(editId) {
 async function viewLaunch() {
   setActiveNav("launch");
   app.innerHTML = "";
-  const [{ tests }, { models, missing }] = await Promise.all([api.get("/api/tests"), api.get("/api/models")]);
+  let [{ tests }, { models, missing, ollama }] = await Promise.all([api.get("/api/tests"), api.get("/api/models")]);
   const hq = new URLSearchParams(location.hash.split("?")[1] || "");
   const preTests = hq.get("tests")?.split(",") || [];
   const preModels = hq.get("models")?.split(",") || [];
@@ -1810,7 +2146,28 @@ async function viewLaunch() {
   const testCbs = {};
   const groups = [];  // [{g, rows:[{id, el}]}] for filter repainting
   const testsById = new Map(tests.map(t => [t.id, t]));
+  const plan = el("div", { class: "launch-plan" });
+  let past = null;       // how long things took before: {pacer, models}
+  Promise.all([api.get("/api/pacer"), api.get("/api/leaderboard")])
+    .then(([p, l]) => { past = { pacer: p.pacer, models: l.models }; paintPlan(); }).catch(() => {});
+  function paintPlan() {
+    const ts = tests.filter(t => testCbs[t.id]?.checked);
+    const ms = Object.entries(modelCbs).filter(([, c]) => c.checked).map(([k]) => k);
+    const n = ts.reduce((a, t) => a + t.n_cases, 0) * ms.length;
+    plan.textContent = "";
+    if (!n) { plan.textContent = !ts.length && !ms.length ? "Pick tests on the left and models above." : ts.length ? "Pick at least one model." : "Pick at least one test."; return; }
+    let s = 0, guess = false;
+    if (past) for (const m of ms) for (const t of ts) {
+      const own = past.models.find(x => x.model === m)?.tests[t.id]?.time_ms;
+      if (own == null) guess = true;
+      s += (own ?? testMedian(past.pacer, t.id)) / 1000;
+    }
+    plan.append(el("b", null, `${plural(ts.length, "test")} × ${plural(ms.length, "model")} = ${plural(n, "case")}`),
+      s ? `, about ${fmtDur(s < 600 ? s : Math.round(s / 60) * 60)}` : "",
+      el("span", { class: "dim" }, (s && guess ? " (partly a guess: some models never ran these tests)" : "") + ". They run one after the other."));
+  }
   function onTestPick() {
+    paintPlan();
     const nSel = Object.values(testCbs).filter(c => c.checked).length;
     bar.countEl.textContent = `${visIds.size}/${tests.length} shown · ${nSel} selected`;
   }
@@ -1855,71 +2212,76 @@ async function viewLaunch() {
   // models picker — paintable so it can refresh after a pull
   const modelCbs = {};
   const mGroup = el("div", { class: "pick-group" });
+  const sGroup = el("div", { class: "pick-group" });
+  let ollamaUp = ollama?.up !== false;
+  const refresh = () => api.get("/api/models").then(d => {
+    ollamaUp = d.ollama.up; models = d.models; paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
+  const delButton = name => el("button", { type: "button", class: "danger mrow-del",
+    "data-tip": "delete the model and its results; asks first",
+    onclick: async e => { e.preventDefault(); e.stopPropagation(); if (await deleteModel(name)) refresh(); } }, "Delete");
+  function paintServers(list, was) {
+    sGroup.innerHTML = "";
+    const cbs = {};
+    sGroup.append(el("h4", null, "servers ", list.length > 1 ? selLinks(cbs) : null));
+    if (!list.length) {
+      sGroup.append(el("p", { class: "dim small" }, "Run models from llama.cpp, Basalt, vLLM or any OpenAI-compatible server: start it, then ",
+        el("code", null, "qsieve servers 127.0.0.1:8080"), " writes the entry for your config.toml."));
+      return;
+    }
+    list.forEach(m => {
+      const ok = canRun(m);
+      const cb = el("input", { type: "checkbox", disabled: ok ? null : "" });
+      cb.checked = ok && (preModels.includes(m.name) || was[m.name] || false);
+      if (ok) modelCbs[m.name] = cbs[m.name] = cb;
+      const [label, tip] = serverState(m);
+      sGroup.append(el("div", { class: "model-row" + (ok ? "" : " off") },
+        el("label", { class: "mrow-hit" }, cb,
+          el("span", { class: "mrow-main" },
+            el("span", { class: "mname" }, m.name),
+            el("span", { class: "mmeta" },
+              el("span", { class: "chip engine" }, m.engine),
+              m.quant ? el("span", { class: "chip" }, m.quant) : null,
+              m.parameter_size ? el("span", { class: "chip" }, m.parameter_size) : null,
+              m.size_gb ? el("span", { class: "chip" }, m.size_gb + "GB") : null,
+              m.context_length ? el("span", { class: "chip", "data-tip": "context window, fixed by the server" },
+                Math.round(m.context_length / 1024) + "k ctx") : null,
+              el("span", { class: "chip state-" + m.state, "data-tip": tip }, label)))),
+        delButton(m.name)));
+    });
+  }
   function paintModels(list) {
     const was = Object.fromEntries(Object.entries(modelCbs).map(([k, c]) => [k, c.checked]));
     mGroup.innerHTML = "";
-    mGroup.append(el("h4", null, "ollama models ", selLinks(modelCbs)));
     for (const k of Object.keys(modelCbs)) delete modelCbs[k];
-    if (!list.length) mGroup.append(el("p", { class: "dim" }, "No models pulled yet — pull one below."));
-    list.forEach(m => {
+    const local = list.filter(m => m.engine === "ollama");
+    mGroup.append(el("h4", null, "ollama ", selLinks(modelCbs)));
+    if (!ollamaUp) mGroup.append(el("p", { class: "dim" }, "Ollama does not answer. Its models show up once it runs."));
+    else if (!local.length) mGroup.append(el("p", { class: "dim" }, "No models pulled yet — pull one below."));
+    const servers = list.filter(m => m.engine !== "ollama");
+    paintServers(servers, was);
+    local.forEach(m => {
       const cb = el("input", { type: "checkbox" });
       cb.checked = preModels.includes(m.name) || was[m.name] || false;
       modelCbs[m.name] = cb;
-      const del = el("button", { type: "button", class: "danger mrow-del",
-        "data-tip": "remove from the ollama daemon — benchmark results are archived, not deleted" }, "Delete");
       const tags = m.aliases?.length ? m.aliases : [m.name];   // the name shown can stand for several
-      const warn = el("div", { class: "model-warn", style: "display:none" });
-      const wrap = el("div", null,
-        el("div", { class: "model-row" },
+      mGroup.append(el("div", { class: "model-row" },
           el("label", { class: "mrow-hit" }, cb,
             el("span", { class: "mrow-main" },
               el("span", { class: "mname" }, m.name),
               el("span", { class: "mmeta" },
                 el("span", { class: "chip" }, m.quant || "?"),
-                el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name (marketing vs measured)" }, m.parameter_size || "?"),
+                el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name" }, m.parameter_size || "?"),
                 el("span", { class: "chip", "data-tip": "on-disk size of the quantized weights — VRAM use grows with context length" }, m.size_gb + "GB"),
                 tags.length > 1 ? el("span", { class: "chip dim",
                   "data-tip": "same weights — results group under this name: " + m.aliases.join(", ") },
                   "⧉ " + tags.length + " tags") : null))),
-          del),
-        warn);
-      del.onclick = e => {
-        e.preventDefault(); e.stopPropagation();
-        warn.style.display = "";
-        warn.innerHTML = "";
-        const yes = el("button", { class: "danger", style: "padding:4px 10px;font-size:11px" },
-          tags.length > 1 ? `delete ${tags.length} tags` : "delete " + tags[0]);
-        const no = el("button", { type: "button", style: "padding:4px 10px;font-size:11px" }, "cancel");
-        no.onclick = ev => { ev.preventDefault(); warn.style.display = "none"; };
-        yes.onclick = async () => {
-          yes.disabled = true;
-          try {
-            let r;
-            for (const tag of tags) r = await api.del("/api/models/" + encodeURIComponent(tag));
-            if (r.archived_only) toast(m.name + " — not in ollama; results archived");
-            else if (r.shared_with?.length) toast("entry removed — weights kept on disk (shared by " + r.shared_with.join(", ") + ")");
-            else toast(m.name + " deleted — weights freed from disk");
-            api.get("/api/models").then(d => { paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
-            paintArchived();
-          } catch (err) { toast(err.message, "err"); yes.disabled = false; }
-        };
-        const sharers = (m.shared_with || []).filter(x => !tags.includes(x));
-        const warnText = sharers.length
-          ? "⚠ this entry shares its weights with " + sharers.join(", ") +
-            " — deleting removes the entry only; the weights stay on disk and the other versions keep working. Benchmark results are archived, not deleted."
-          : "⚠ removes the model and its ~" + m.size_gb + "GB of weights from disk" +
-            (tags.length > 1 ? " (tags " + tags.join(", ") + ")" : "") + " — every tool loses it (qsieve, opencode, other apps). Benchmark results are archived, not deleted — restorable below.";
-        warn.append(
-          el("span", null, warnText),
-          el("span", { class: "btn-row", style: "margin-top:5px" }, yes, no));
-      };
-      mGroup.append(wrap);
+          delButton(m.name)));
     });
   }
   paintModels(models);
-  right.append(mGroup);
+  right.append(sGroup, mGroup);
 
-  // orphaned results — model renamed/deleted in ollama; relink or archive
+  // orphaned results — model renamed/deleted in ollama; relink or delete
   const missBox = el("div");
   function paintMissing(list) {
     missBox.innerHTML = "";
@@ -1927,7 +2289,7 @@ async function viewLaunch() {
     if (!list.length) return;
     missBox.append(el("h4", null, "results without a model"),
       el("div", { class: "dim", style: "font-size:10.5px;margin:0 0 8px" },
-        "renamed or deleted in ollama — relink the history or archive it"));
+        "no engine offers these names any more — relink the history to a model or delete it"));
     list.forEach(x => {
       const sel = el("select", { class: "miss-sel" },
         models.map(m => el("option", { value: m.name }, m.name)));
@@ -1943,53 +2305,18 @@ async function viewLaunch() {
         try {
           const r = await api.post("/api/models/relink", { old: x.name, new: sel.value });
           toast(`relinked ${plural(r.moved_runs, "run")} ${x.name} → ${sel.value}`);
-          api.get("/api/models").then(d => { paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
+          refresh();
         } catch (err) { toast(err.message, "err"); }
       } }, "relink →");
-      const arch = el("a", { href: "#", "data-tip": "hide this name's history everywhere (restorable)",
-        onclick: async e => {
-          e.preventDefault();
-          try {
-            await api.del("/api/models/" + encodeURIComponent(x.name));
-            toast(x.name + " — results archived");
-            paintMissing((await api.get("/api/models")).missing || []);
-            paintArchived();
-          } catch (err) { toast(err.message, "err"); }
-        } }, "archive");
       missBox.append(el("div", { class: "miss-row" },
         el("span", { class: "mono", "data-tip": x.name }, x.name),
         el("span", { class: "dim miss-meta" },
           `${plural(x.n_runs, "run")} · last ${fmtWhen(x.last_run, 10)}`),
-        el("span", { class: "miss-ctl" }, relink, sugMark, sel, arch)));
+        el("span", { class: "miss-ctl" }, relink, sugMark, sel, delButton(x.name))));
     });
   }
   paintMissing(missing || []);
   right.append(missBox);
-
-  // archived results — models deleted from ollama keep their data, hidden until restored
-  const archBox = el("div");
-  async function paintArchived() {
-    try {
-      const { models: archived } = await api.get("/api/models/archived");
-      archBox.innerHTML = "";
-      archBox.className = archived.length ? "pick-group" : "";
-      if (!archived.length) return;
-      archBox.append(el("h4", null, "archived results ",
-        el("span", { class: "dim", style: "font-weight:400;font-size:10px" }, "hidden everywhere — restorable")));
-      archived.forEach(a => {
-        archBox.append(el("div", { class: "arch-row" },
-          el("span", { class: "mono dim", "data-tip": a.model }, a.model),
-          el("span", { class: "dim", style: "font-size:10px" }, fmtWhen(a.archived_at, 10)),
-          el("a", { href: "#", onclick: async e => {
-            e.preventDefault();
-            try { await api.post("/api/models/" + encodeURIComponent(a.model) + "/unarchive", {}); paintArchived(); }
-            catch (err) { toast(err.message, "err"); }
-          } }, "restore")));
-      });
-    } catch {}
-  }
-  paintArchived();
-  right.append(archBox);
 
   // ---- pull a model from the ollama registry
   const pullRows = {};
@@ -2144,7 +2471,7 @@ async function viewLaunch() {
     if (ev.type === "pull_done") {
       refreshPulls();
       tagsBox.querySelectorAll("button[disabled]").forEach(b => { b.disabled = false; });
-      if (ev.ok) api.get("/api/models").then(d => { paintModels(d.models); paintMissing(d.missing || []); }).catch(() => {});
+      if (ev.ok) refresh();
       else toast(`pull ${ev.model} failed`, "err");
     }
   };
@@ -2170,7 +2497,9 @@ async function viewLaunch() {
       launchBtn.disabled = false;
     }
   };
-  right.append(el("div", { class: "launch-bar" }, msg, launchBtn));
+  right.addEventListener("change", paintPlan);
+  right.addEventListener("click", e => { if (e.target.closest(".sel-links")) setTimeout(paintPlan); });
+  right.append(el("div", { class: "launch-bar" }, msg, plan, launchBtn));
   grid.append(el("div", null,
               el("h2", { style: "margin-top:0" }, "tests ", selLinks(testCbs, onTestPick, true)), left),
             el("div", null, el("h2", { style: "margin-top:0" }, "models"), right));
@@ -2315,6 +2644,8 @@ async function viewRuns() {
 }
 
 // ---------------------------------------------------------- run detail (live)
+const noAnswer = c => (c.status === "timeout" || c.status === "error") && c.error !== "aborted";
+
 async function viewRunDetail(id, query) {
   setActiveNav("runs");
   app.innerHTML = "";
@@ -2355,6 +2686,7 @@ async function viewRunDetail(id, query) {
     : s < 3600 ? `${s / 60 | 0}m${String(s % 60 | 0).padStart(2, "0")}s`
     : `${(s / 3600).toFixed(1)}h`;
   const t0run = r.started_at ? Date.parse(r.started_at) : null;
+  let endAt = r.finished_at ? Date.parse(r.finished_at) : null;
   const elapsedEl = el("span", { class: "dim mono" });
   let caseStartAt = null, caseStartKey = null, curStatus = r.status;
   const doneDurSum = cs =>
@@ -2372,7 +2704,7 @@ async function viewRunDetail(id, query) {
   }
   function tickTimes() {
     if (t0run != null) {
-      const el_ = (Date.now() - t0run) / 1000;
+      const el_ = ((endAt ?? Date.now()) - t0run) / 1000;
       const done = cases.filter(c => c.duration_ms != null);
       let s = `⏱ ${fmtDur(el_)}`;
       if ((curStatus === "running" || curStatus === "queued") && done.length) {
@@ -2389,10 +2721,11 @@ async function viewRunDetail(id, query) {
   function paintLiveScore(cs) {
     // 'scored' = final verdicts only — needs_review cases carry a provisional
     // score_auto but no verdict yet, so they must not count
-    const scored = cs.filter(c => c.status === "scored" &&
+    // No answer in time is zero points, as on the Compare page.
+    const scored = cs.filter(c => noAnswer(c) || c.status === "scored" &&
                                 (c.score_human ?? c.score_auto) != null);
     if (!scored.length) { liveScore.textContent = ""; return; }
-    const sum = scored.reduce((a, c) => a + (c.score_human ?? c.score_auto), 0);
+    const sum = scored.reduce((a, c) => a + (noAnswer(c) ? 0 : c.score_human ?? c.score_auto), 0);
     const avg = sum / scored.length;
     // the bracket is the computation itself: points earned / points possible = avg%
     const sumR = Math.round(sum * 10) / 10;
@@ -2415,26 +2748,58 @@ async function viewRunDetail(id, query) {
   if (r.status === "queued") liveEl.textContent = "queued — waiting for the GPU lock";
   abortBtn.onclick = () => api.post(`/api/runs/${id}/abort`).catch(e => toast(e.message, "err"));
 
+  const costBox = el("div");
   app.append(el("div", { class: "page-head" },
-    el("h1", null, `run ${r.id}`, el("span", { class: "sub" }, r.model)),
+    el("h1", null, `run ${r.id}`, el("a", { class: "sub", href: modelHref(r.model), "data-tip": "everything about this model" }, r.model)),
     statusEl,
     el("span", { class: "grow" }), abortBtn));
 
   app.append(el("div", { class: "card run-prog" },
     el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" },
       el("span", { class: "chip" }, "quant: " + (meta.quantization_level || "?")),
-      el("span", { class: "chip", "data-tip": "total parameters reported by ollama — can differ from the size in the tag name" }, "params: " + (meta.parameter_size || "?")),
-      el("span", { class: "chip" }, "family: " + (meta.family || "?")),
+      el("span", { class: "chip", "data-tip": "total parameters as the engine reports them — can differ from the size in the name" }, "params: " + (meta.parameter_size || "?")),
+      meta.family ? el("span", { class: "chip" }, "family: " + meta.family) : null,
+      meta.context_length ? el("span", { class: "chip", "data-tip": "the largest context window of the model or server" }, "ctx: " + Math.round(meta.context_length / 1024) + "k") : null,
       meta.digest ? el("span", { class: "chip", title: meta.digest }, "digest: " + String(meta.digest).slice(0, 12)) : null,
-      el("span", { class: "chip" }, "ollama " + (meta.ollama_version || "?")),
-      el("span", { class: "chip" }, r.hardware || "")),
+      el("span", { class: "chip engine" }, engineOf(meta)),
+      el("span", { class: "chip" }, r.hardware || ""),
+      r.started_at ? el("span", { class: "chip", "data-tip": "when the run started" }, new Date(r.started_at).toLocaleString("sv").slice(0, 16)) : null),
     el("div", { class: "progress-wrap" }, progress),
     el("div", { class: "dim mono", style: "display:flex;gap:8px;align-items:baseline" },
-      spinEl, progLabel, liveEl, elapsedEl, liveScore)));
+      spinEl, progLabel, liveEl, elapsedEl, liveScore),
+    costBox));
+  const paintCost = run => {
+    costBox.innerHTML = "";
+    const line = costLine(JSON.parse(run.telemetry_json || "{}"));
+    if (line) costBox.append(line);
+    (JSON.parse(run.model_meta_json || "{}").notes || []).forEach(n =>
+      costBox.append(el("div", { class: "notice warn slim" }, `Timings are less reliable: ${n}.`)));
+    if (run.error) costBox.append(el("div", { class: "notice err slim" }, run.error));
+  };
+  paintCost(r);
 
   const caseCards = {};
-  const listBox = el("div");
-  app.append(el("h2", null, "cases"), listBox);
+  const listBox = el("div", { class: "case-list" });
+  // 100 rows are mostly full marks: one click leaves those worth reading
+  const SHOW = {
+    all: () => true,
+    "lost points": c => noAnswer(c) || (c.score_human ?? c.score_auto ?? 100) < 99.5 && c.status === "scored",
+    "no answer": noAnswer,
+    "to review": c => c.status === "needs_review",
+  };
+  let show = "all";
+  const showBox = el("div", { class: "facet-row" });
+  function paintFilter() {
+    showBox.innerHTML = "";
+    for (const [k, f] of Object.entries(SHOW)) {
+      const n = cases.filter(f).length;
+      if (k !== "all" && k !== show && !n) continue;
+      showBox.append(el("button", { type: "button", class: "chip facet-chip" + (show === k ? " on" : ""),
+        onclick: () => { show = k; paintFilter(); } }, `${k} ${n}`));
+    }
+    cases.forEach(c => { caseCards[`${c.test_id}/${c.case_id}`].style.display = SHOW[show](c) ? "" : "none"; });
+  }
+  app.append(el("div", { class: "case-bar" }, el("h2", null, "cases"), showBox), listBox);
 
   const painted = {};      // case -> what its card shows
   function renderCase(c) {
@@ -2457,6 +2822,7 @@ async function viewRunDetail(id, query) {
       caseCards[c.test_id + "/" + c.case_id] = card;
       listBox.append(card);
     }
+    const late = JSON.parse(c.grader_detail_json || "{}");
     const head = card._head;
     head.innerHTML = "";
     head.append(
@@ -2465,10 +2831,16 @@ async function viewRunDetail(id, query) {
       el("span", { class: "tail" },
         score != null ? el("span", { class: "score-num " + scoreClass(score) }, fmtScore(score)) : null,
         c.score_human != null ? ovMark(humanTip(c)) : null,
+        late.timeout_diagnostic && late.progress_pct != null
+          ? el("span", { class: "chip", "data-tip": "The files it left behind when the time ran out pass this share of the checks. It scores 0 all the same: it did not finish in time." },
+              `work ${Math.round(late.progress_pct)}% right`)
+          : null,
         c.tps ? el("span", { class: "dim mono tps" }, `${c.tps} t/s`) : null,
         c.done_reason && c.done_reason !== "stop"
-          ? el("span", { class: "dim mono tps s-bad", title: "generation stopped early — answer may be truncated/empty" },
-              `ctx:${c.done_reason}`)
+          ? el("span", { class: "dim mono tps s-bad", title: c.done_reason === "loop"
+              ? "the model repeated the same text over and over, so it was stopped"
+              : "generation stopped early — answer may be truncated/empty" },
+              c.done_reason === "loop" ? "stuck in a loop" : `ctx:${c.done_reason}`)
           : null,
         c.status === "running"
           ? (card._timerEl = el("span", { class: "dim mono tps" },
@@ -2504,8 +2876,12 @@ async function viewRunDetail(id, query) {
       el("label", null, "response"), card._resp,
       el("div", { class: "kv" },
         el("dt", null, "timing"), el("dd", { class: "mono" },
-          `ttft ${c.ttft_ms ?? "–"}ms · ${c.duration_ms ?? "–"}ms total · ${c.tps ?? "–"} tok/s · ${c.eval_tokens ?? "–"} tok` +
-          (c.done_reason ? ` · done:${c.done_reason}` : "")),
+          [c.duration_ms != null ? `${fmtDur(c.duration_ms / 1000)} total` : null,
+           c.ttft_ms != null ? `first token after ${(c.ttft_ms / 1000).toFixed(1)}s` : null,
+           c.load_ms > 500 ? `model load ${(c.load_ms / 1000).toFixed(1)}s (not counted)` : null,
+           c.eval_tokens != null ? `wrote ${c.eval_tokens} tok` + (c.tps ? ` at ${c.tps} tok/s` : "") : null,
+           c.prompt_tokens != null ? `read ${c.prompt_tokens} tok` + (c.prompt_tps ? ` at ${Math.round(c.prompt_tps)} tok/s` : "") : null,
+           c.done_reason ? `done: ${c.done_reason}` : null].filter(Boolean).join(" · ") || "–"),
         el("dt", null, "scores"), el("dd", { class: "mono" }, `auto ${fmtScore(c.score_auto)} · human ${fmtScore(c.score_human)}`),
         c.error ? [el("dt", null, "error"), el("dd", { class: "s-bad mono" }, c.error)] : null,
         el("dt", null, "grader"), el("dd", null, el("pre", { style: "margin:0;max-height:200px" }, JSON.stringify(gd, null, 2)))),
@@ -2516,6 +2892,7 @@ async function viewRunDetail(id, query) {
 
   let cases = data.cases;
   cases.forEach(renderCase);
+  paintFilter();
 
   // deep link: #/run/<id>?test=<test_id> — scroll to that test's first case
   if (focusTest) {
@@ -2531,9 +2908,12 @@ async function viewRunDetail(id, query) {
     api.get("/api/runs/" + id).then(d => {
       d.cases.forEach(renderCase);
       cases = d.cases;
+      paintFilter();
       curStatus = d.run.status;
+      endAt = d.run.finished_at ? Date.parse(d.run.finished_at) : null;
       statusEl.className = "status " + d.run.status;
       statusEl.textContent = d.run.status;
+      paintCost(d.run);
       syncAbort(d.run.status);
       progress.style.width = (d.run.n_cases ? d.run.n_done / d.run.n_cases * 100 : 0) + "%";
       progLabel.textContent = `${d.run.n_done}/${plural(d.run.n_cases, "case")}`;
@@ -2617,14 +2997,19 @@ async function viewReview() {
     queue.length = 0; queue.push(...items.filter(c => !scopeSel.value || c.model === scopeSel.value));
     show(0);
   };
-  api.get("/api/models").then(d => {
-    const models = d.models || [];
+  Promise.all([api.get("/api/models"), api.get("/api/leaderboard").catch(() => ({ models: [] }))]).then(([d, lb]) => {
+    const models = (d.models || []).filter(canRun);
     models.forEach(m => judgeSel.append(el("option", { value: m.name }, m.name)));
-    // the judge used last time, or else the biggest model: a tiny one judges at random
+    // the judge used last time, or else the best model of those that ran most
+    // tests, or else the biggest one in ollama: a tiny one judges at random
+    const most = Math.max(0, ...lb.models.map(m => scoresOf(m).ran));
+    const top = lb.models.filter(m => scoresOf(m).ran >= ENOUGH * most && models.some(x => x.name === m.model))
+      .sort((a, b) => scoresOf(b).overall - scoresOf(a).overall)[0];
     let last = null;
     try { last = localStorage.getItem("qs-judge"); } catch { /* private mode */ }
     const best = models.find(m => m.name === last)
-      || models.reduce((a, b) => ((b.size_gb || 0) > (a?.size_gb || 0) ? b : a), null);
+      || models.find(m => m.name === top?.model)
+      || models.filter(m => m.engine === "ollama").reduce((a, b) => ((b.size_gb || 0) > (a?.size_gb || 0) ? b : a), null);
     if (best) judgeSel.value = best.name;
   }).catch(() => {});
   let judgePoll = null;
@@ -2751,7 +3136,7 @@ async function viewReview() {
         el("div", { style: "display:flex;gap:10px;align-items:center;flex-wrap:wrap" },
           el("span", { class: "chip cat" }, c.test_id),
           el("span", { class: "chip" }, c.case_id),
-          el("span", { class: "chip runner-ollama" }, c.model),
+          el("span", { class: "chip runner-chat" }, c.model),
           el("span", { class: "dim mono", style: "margin-left:auto" }, `${idx + 1} / ${queue.length}`))),
       grid,
       trEl
@@ -3661,7 +4046,7 @@ async function viewSpeedtest() {
     { key: "model", label: "model" }, { key: "lap", label: "lap ⏱", cls: "num", tip: "projected lap — real times + field-median estimates for tests a model hasn't run (~ = estimated · keeps laps fair across coverage gaps)" },
     { key: "gap", label: "+gap", cls: "num", tip: "time behind the leader" },
     { key: "tps", label: "t/s", cls: "num", tip: "avg tokens/sec — generation throughput once answering" },
-    { key: "ttft", label: "ttft s", cls: "num", tip: "avg time to first token — seconds until the model starts answering" },
+    { key: "ttft", label: "ttft s", cls: "num", tip: "avg time to first token — seconds until the model starts writing (thinking counts)" },
     { key: "slowest", label: "slowest test", cls: "num" },
     { key: "n", label: "tests (cases)", cls: "num" },
   ];
@@ -3733,7 +4118,7 @@ async function viewSpeedtest() {
         el("td", { class: "num dim" }, isLeader ? "leader"
           : lap && kit.leader && !partial ? `+${fmtDur((lap.lap - kit.leader.l.lap) / 1000)}` : "–"),
         el("td", { class: "num dim" }, m.perf?.avg_tps ?? "–"),
-        el("td", { class: "num dim" }, m.perf?.avg_ttft_s ?? "–"),
+        el("td", { class: "num dim" }, fmtTtft(m.perf?.avg_ttft_s)),
         el("td", { class: "num dim" }, slow ? `${tName(slow[0])} ${fmtDur(slow[1].time_ms / 1000)}` : "–"),
         el("td", { class: "num dim" }, lap
           ? `${lap.n} (${[...kit.timed(m)].reduce((a, t) => a + (m.tests[t].n || 0), 0)})` : "–"));
@@ -3789,6 +4174,7 @@ const routes = [
   [/^#\/timetrial\/?$/, () => { location.hash = "#/speedtest"; }],
   [/^#\/timeattack\/?$/, () => { location.hash = "#/speedtest"; }],
   [/^#\/review\/?$/, viewReview],
+  [/^#\/model\/([^?]+)$/, m => viewModel(decodeURIComponent(m[1]))],
   [/^#\/compare/, () => {   // legacy link -> merged Compare page (vertical)
     const p = new URLSearchParams(location.hash.split("?")[1] || "");
     const ms = p.get("models");
@@ -3839,6 +4225,6 @@ window.addEventListener("hashchange", () => {
     history.replaceState(null, "", location.pathname + location.hash);
   }
   connectBus();
-  checkOllama();
+  checkEngines();
   route();
 })();

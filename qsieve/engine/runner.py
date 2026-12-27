@@ -19,11 +19,13 @@ from ..config import Config
 from ..db import DB
 from ..spec import TestSpec, render_prompt, sample_params
 from . import sandbox
-from .aliases import resolve_model
+from .engines import Engines
+from .gpu import Telemetry
 from .graders import GradeContext, grade
-from .ollama import ChatResult, OllamaClient, hardware_string
+from .ollama import hardware_string
 from .opencode_runner import materialize_workspace, run_agentic_case
 from .runlock import RunLock
+from .stream import ChatResult, EngineError
 
 
 class EventBus:
@@ -86,7 +88,7 @@ class Runner:
         self.db = db
         self.tests = tests
         self.bus = bus
-        self.client = OllamaClient(cfg.ollama_url, cfg.default_timeout_s)
+        self.engines = Engines(cfg)
         self._abort: dict[str, threading.Event] = {}
         self._threads: dict[str, threading.Thread] = {}
         self._sema = threading.Semaphore(cfg.max_concurrent_runs)
@@ -98,7 +100,7 @@ class Runner:
         /api/show lookup each. On any failure assume not."""
         if model not in self._thinkers:
             try:
-                info = self.client.show(model)
+                info = self.engines.ollama.show(model)
                 think = info.get("thinking") or {}
                 caps = info.get("capabilities") or []
                 self._thinkers[model] = bool(
@@ -117,7 +119,7 @@ class Runner:
         if model not in self._maxctx:
             try:
                 self._maxctx[model] = int(
-                    self.client.show(model).get("context_length") or 0)
+                    self.engines.ollama.show(model).get("context_length") or 0)
             except Exception:
                 self._maxctx[model] = 0
         return self._maxctx[model]
@@ -129,7 +131,10 @@ class Runner:
         loaded one ("runner options changed"), so an interleaved test order
         turns into a ~40s reload at every ctx switch. Stable sort: launch
         order is kept within a tier, agentic tests run last as one block
-        (they hit the -qs ctx variant, not this runner)."""
+        (they hit the -qs ctx variant, not this runner). An inference server
+        has one fixed window, so there only the agentic block moves."""
+        if self.engines.server(model):
+            return sorted(specs, key=lambda s: s.runner == "opencode")
         max_ctx = self._model_ctx(model)
 
         def eff(s: TestSpec) -> int:
@@ -161,7 +166,9 @@ class Runner:
             out.append(replace(s, cases=keep))
         return out
 
-    def launch(self, job: RunJob) -> str:
+    def prepare(self, job: RunJob) -> tuple[str, list[TestSpec], RunJob]:
+        """Write the run and its open cases down as queued. -> (run id, tests
+        in the order they will run, the job with the tag that will run)"""
         specs = self.filter_cases(
             [self.tests[t] for t in job.test_ids if t in self.tests],
             job.options.get("cases"))
@@ -169,13 +176,12 @@ class Runner:
         seed = int(job.options.get("seed", 42))
         # same-weight tags are one model — results group under the registry
         # name; the concrete tag drives inference and is kept for provenance
-        canon, run_tag = resolve_model(
-            self.cfg.ollama_url, job.model,
-            {m["model"] for m in self.db.models_with_results()})
+        canon, run_tag = self.engines.resolve(
+            job.model, {m["model"] for m in self.db.models_with_results()})
         try:
-            meta = self.client.show(run_tag)
+            meta = self.engines.client(run_tag).show(run_tag)
         except Exception:
-            meta = {"name": run_tag, "error": "ollama /api/show failed"}
+            meta = {"name": run_tag, "error": "the engine does not know this model"}
         options = dict(job.options)
         if run_tag != canon:
             options["launched_tag"] = run_tag
@@ -194,6 +200,10 @@ class Runner:
             for c in t.cases:
                 self.db.add_case(run_id, t.id, c.id)
 
+        return run_id, specs, job
+
+    def launch(self, job: RunJob) -> str:
+        run_id, specs, job = self.prepare(job)
         # run threads queue on the cross-process lock — only one run holds
         # the GPU at a time, no matter how many launches happen
         lock = RunLock(self.cfg.home / "run.lock")
@@ -254,29 +264,39 @@ class Runner:
         """Synchronous execution — used by the thread and directly by the CLI.
         Releases `lock` (cross-process VRAM lock) when done, and marks the
         run failed if the body crashes."""
+        telemetry = Telemetry()
         try:
-            self._run_body(run_id, specs, job, abort_flag)
+            self._run_body(run_id, specs, job, abort_flag, telemetry)
+        except EngineError as e:        # the model never got ready: say why
+            status = "aborted" if str(e) == "aborted" else "failed"
+            self.db.update_run(run_id, error=None if status == "aborted" else str(e))
+            self.db.set_run_status(run_id, status, finished=True)
+            self.db.abort_open_cases(run_id)
+            self.bus.publish({"type": "run_done", "run_id": run_id, "status": status})
         except KeyboardInterrupt:
             self.db.set_run_status(run_id, "aborted", finished=True)
             self.db.abort_open_cases(run_id)
             self.bus.publish({"type": "run_done", "run_id": run_id, "status": "aborted"})
             raise
-        except Exception:
+        except Exception as e:
+            self.db.update_run(run_id, error=f"{type(e).__name__}: {e}"[:500])
             self.db.set_run_status(run_id, "failed", finished=True)
             self.db.abort_open_cases(run_id)
             self.bus.publish({"type": "run_done", "run_id": run_id, "status": "failed"})
             raise
         finally:
-            # unload + drop the manifest-only ctx variants opencode ran
-            # against — also on KeyboardInterrupt/crash so they never leak
-            for tag in getattr(self, "_ctx_variants", ()):
-                self.client.unload(tag)
-                self.client.delete(tag)
-            # free VRAM — unless the next queued run wants this model warm
-            if self.db.next_queued_model(run_id) != job.model:
-                self.client.unload(job.model)
-            if lock:
-                lock.release()
+            # also on KeyboardInterrupt/crash, so nothing leaks
+            try:
+                if used := telemetry.stop():
+                    self.db.update_run(run_id, telemetry_json=used)
+                self.engines.client(job.model).release_agent()
+                # free VRAM — unless the next queued run wants this model warm
+                self.engines.release(job.model, self.db.next_queued_model(run_id))
+            except EngineError as e:
+                self.db.update_run(run_id, error=str(e))
+            finally:
+                if lock:
+                    lock.release()
 
     def _run_body(
         self,
@@ -284,12 +304,24 @@ class Runner:
         specs: list[TestSpec],
         job: RunJob,
         abort_flag: threading.Event | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         if not self.db.start_run(run_id):
             return              # aborted while it was queued
         self.bus.publish({"type": "run_start", "run_id": run_id, "model": job.model})
-        self._ensure_exclusive(job.model)
-        self._ctx_variants: set[str] = set()
+        telemetry = telemetry or Telemetry()
+        telemetry.baseline()
+        # Other models leave the GPUs, and a server that is off gets started
+        notes = self.engines.acquire(job.model, lambda: bool(abort_flag and abort_flag.is_set()),
+                                     on_free=telemetry.baseline)
+        client = self.engines.client(job.model)
+        if self.engines.server(job.model) or notes:
+            # a server only knows its version, window and size once it is up
+            try:
+                self.db.update_run(run_id, model_meta_json={**client.show(job.model), "notes": notes})
+            except Exception:
+                pass
+        telemetry.start()
         # safety net for callers that build specs without order_by_ctx
         specs = self.order_by_ctx(specs, job.model, job.options)
         aborted = False
@@ -317,16 +349,14 @@ class Runner:
                     self.bus.publish({"type": "delta", "run_id": run_id,
                                       "test_id": spec.id, "case_id": case.id, "delta": d})
 
-                if spec.runner == "opencode":
-                    chat, transcript, workdir = self._run_opencode(
-                        spec, case, prompt, job.model, opts, _delta, _abort
-                    )
-                else:
+                def _ask():
+                    if spec.runner == "opencode":
+                        return self._run_opencode(spec, case, prompt, job.model, opts, _delta, _abort)
                     messages = []
                     if case.system:
                         messages.append({"role": "system", "content": render_prompt(case.system, params)})
                     messages.append({"role": "user", "content": prompt})
-                    chat = self.client.chat(
+                    return client.chat(
                         model=job.model,
                         messages=messages,
                         options=self._ollama_options(opts, job.model),
@@ -334,15 +364,30 @@ class Runner:
                         timeout_s=case.timeout_s or int(opts.get("timeout_s", self.cfg.default_timeout_s)),
                         on_delta=_delta,
                         abort=_abort,
-                    )
-                    transcript = None
-                    workdir = None
+                    ), None, None
+
+                chat, transcript, workdir = _ask()
+                if not _abort() and self.engines.gone(job.model):
+                    # The server went away, which says nothing about the
+                    # model's skill: start it again and repeat this case. Gone
+                    # once more, the run fails instead of collecting zeros.
+                    if workdir:
+                        shutil.rmtree(workdir, ignore_errors=True)
+                    self.engines.acquire(job.model, _abort)
+                    chat, transcript, workdir = _ask()
+                    if not _abort() and self.engines.gone(job.model):
+                        if workdir:
+                            shutil.rmtree(workdir, ignore_errors=True)
+                        raise EngineError(f"{job.model} went away twice at {spec.id}/{case.id}: "
+                                          f"{chat.error or 'no answer'}")
 
                 fields: dict[str, Any] = {
                     "response": chat.text,
                     "ttft_ms": chat.ttft_ms,
                     "duration_ms": chat.duration_ms,
+                    "load_ms": chat.load_ms,
                     "tps": chat.tps,
+                    "prompt_tps": chat.prompt_tps,
                     "prompt_tokens": chat.prompt_tokens,
                     "eval_tokens": chat.eval_tokens,
                     "done_reason": chat.done_reason,
@@ -432,16 +477,6 @@ class Runner:
 
     # ---------------------------------------------------------- helpers
 
-    def _ensure_exclusive(self, model: str) -> None:
-        """Evict every resident model except `model` — a benchmark run owns the
-        GPUs alone (VRAM headroom + honest timings). Best-effort, never fails a run."""
-        try:
-            for m in self.client.ps():
-                if m and m != model:
-                    self.client.unload(m)
-        except Exception:
-            pass
-
     def _run_opencode(self, spec, case, prompt, model, opts, _delta, _abort):
         if not sandbox.available() and not self.cfg.allow_unsandboxed:
             return ChatResult(error=sandbox.MISSING), None, None
@@ -451,22 +486,22 @@ class Runner:
             chat = ChatResult()
             chat.error = str(e)
             return chat, None, None
+        # opencode's system prompt + tool calls need real room: floor
+        # 256k (32k and even 128k overflowed the agentic loop on long
+        # sessions; KV@256k ≈ 12GB — still fully GPU-resident on 48GB).
+        # An inference server answers with the window it has.
+        ctx = max(int(opts.get("num_ctx") or 0), 262144)
+        if not self.engines.server(model):
+            ctx = min(ctx, self._model_ctx(model) or ctx)
+        endpoint = self.engines.client(model).agent_endpoint(model, ctx)
         res = run_agentic_case(
-            model=model,
+            endpoint=endpoint,
             prompt=prompt,
             workdir=workdir,
-            ollama_url=self.cfg.ollama_url,
             timeout_s=case.timeout_s or int(opts.get("timeout_s", self.cfg.opencode_timeout_s)),
-            # /v1 can't set num_ctx per request — bake a variant tag instead.
-            # opencode's system prompt + tool calls need real room: floor
-            # 256k (32k and even 128k overflowed the agentic loop on long
-            # sessions; KV@256k ≈ 12GB — still fully GPU-resident on 48GB).
-            num_ctx=max(int(opts.get("num_ctx") or 0), 262144),
             on_delta=_delta,
             abort=_abort,
         )
-        if res.used_model and res.used_model != model:
-            self._ctx_variants.add(res.used_model)
         return res.chat, res.transcript, res.workspace
 
     def _merge_options(self, spec: TestSpec, run_opts: dict[str, Any]) -> dict[str, Any]:
@@ -488,7 +523,7 @@ class Runner:
         # thinking models need room for the chain — a small window truncates
         # the reasoning before any answer token exists (done:length, empty
         # response). Floor ctx for them; larger explicit values still win.
-        if model and self._is_thinker(model):
+        if model and not self.engines.server(model) and self._is_thinker(model):
             out["num_ctx"] = max(out["num_ctx"], self.cfg.thinking_num_ctx)
         return out
 

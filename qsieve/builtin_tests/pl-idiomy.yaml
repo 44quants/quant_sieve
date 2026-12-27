@@ -9,7 +9,7 @@ labels:
   origin: ai
   domain: linguistics
   lang: pl
-runner: ollama
+runner: chat
 version: 2
 defaults:
   temperature: 0.0

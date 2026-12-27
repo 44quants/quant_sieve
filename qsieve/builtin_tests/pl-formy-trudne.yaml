@@ -5,13 +5,13 @@ description: >-
   mnogiej po formy, w których nawet native speakerowie się mylą
   (liczebniki męskoosobowe i zbiorowe, pluralia tantum, "wzięli",
   "braćmi").
-category: polish/grammar
+category: polish/gramatyka
 tags: [polish, grammar, gradient]
 labels:
   origin: ai
   domain: linguistics
   lang: pl
-runner: ollama
+runner: chat
 defaults:
   temperature: 0.0
   seed: 42
@@ -24,7 +24,7 @@ cases:
     prompt: |
       Podaj dopełniacz liczby mnogiej rzeczownika "kot".
       Odpowiedz wyłącznie odmienioną formą na końcu odpowiedzi.
-    grader: {kind: last_line, expected: "kotów"}
+    grader: {kind: last_line, ends: true, expected: "kotów"}
 
   - id: narzednik-dwie
     weight: 1.5
@@ -32,7 +32,7 @@ cases:
       Uzupełnij poprawną formą: "Rozmawiam z ___ (dwie kobiety)".
       Odpowiedz wyłącznie uzupełnionym wyrażeniem (liczebnik + rzeczownik)
       na końcu odpowiedzi.
-    grader: {kind: last_line, pattern: "(z )?dwiema kobietami"}
+    grader: {kind: last_line, ends: true, pattern: "(z )?(dwiema|dwoma) kobietami"}
 
   - id: biernik-dwaj
     weight: 1.5
@@ -40,7 +40,7 @@ cases:
       Uzupełnij poprawną formą: "Widzę ___ (dwaj studenci)".
       Odpowiedz wyłącznie uzupełnionym wyrażeniem (liczebnik + rzeczownik)
       na końcu odpowiedzi.
-    grader: {kind: last_line, pattern: "(dwóch|dwoch) studentów"}
+    grader: {kind: last_line, ends: true, pattern: "(dwóch|dwoch) studentów"}
 
   - id: liczebnik-zbiorowy
     weight: 1.5
@@ -48,21 +48,21 @@ cases:
       Zapisz słownie poprawną formę liczebnika: "3 dzieci".
       Odpowiedz wyłącznie wyrażeniem (liczebnik + rzeczownik)
       na końcu odpowiedzi.
-    grader: {kind: last_line, pattern: "troje dzieci"}
+    grader: {kind: last_line, ends: true, pattern: "troje dzieci"}
 
   - id: pluralia-tantum
     weight: 2
     prompt: |
       Podaj dopełniacz liczby mnogiej rzeczownika "nożyczki".
       Odpowiedz wyłącznie odmienioną formą na końcu odpowiedzi.
-    grader: {kind: last_line, expected: "nożyczek"}
+    grader: {kind: last_line, ends: true, expected: "nożyczek"}
 
   - id: wzieli-pulapka
     weight: 2
     prompt: |
       Podaj poprawną formę czasu przeszłego: "oni ___ (wziąć)".
       Odpowiedz wyłącznie samą formą czasownika na końcu odpowiedzi.
-    grader: {kind: last_line, expected: "wzięli"}
+    grader: {kind: last_line, ends: true, expected: "wzięli"}
 
   - id: narzednik-brat
     weight: 2
@@ -71,4 +71,4 @@ cases:
       (bracia)".
       Odpowiedz wyłącznie samą odmienioną formą rzeczownika na końcu
       odpowiedzi.
-    grader: {kind: last_line, expected: "braćmi"}
+    grader: {kind: last_line, ends: true, expected: "braćmi"}
