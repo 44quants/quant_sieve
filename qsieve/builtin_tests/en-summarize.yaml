@@ -64,6 +64,7 @@ cases:
             - 10: factual — no invented details (42 years is the time in
               service, not the ferry's age)
             - 10: within the 3-sentence limit, fluent English
+            More than 3 sentences: 70 at most in total
           reference: |
             The town of Marsk voted to retire its diesel ferry Skarv II after
             42 years of service and replace it with a battery-electric catamaran due in
