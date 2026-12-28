@@ -3930,7 +3930,11 @@ async function viewSpeedtest() {
     const caseStart = runningCase?.started_at ? Date.parse(runningCase.started_at)
       : !seen ? startedAt + doneMs
       : seen.curKey === curKey ? seen.caseStart : Date.now();
-    const exp = c => pacer[c.test_id]?.[c.case_id] ?? 120000;
+    // The lap keeps the shape it started with: with the real times put in after
+    // every answer, all the bots would shift, some of them backwards.
+    const med = seen?.med ?? pacer;
+    const exp = c => med[c.test_id]?.[c.case_id] ?? 120000;
+    const sumExp = cs => cs.reduce((a, c) => a + exp(c), 0);
     let remaining = 0;
     cases.forEach(c => {
       if (c.duration_ms != null) return;
@@ -3941,8 +3945,10 @@ async function viewSpeedtest() {
     liveCtx = {
       run, doneMs, caseStart, curKey, remaining, fetchedAt: Date.now(),
       curName: runningCase ? `${tName(runningCase.test_id)}/${runningCase.case_id}` : "between cases",
-      segs: tids.map(tid => ({ id: tid,
-        ms: (byTest[tid] || []).reduce((a, c) => a + (c.duration_ms ?? exp(c)), 0) || 1000 })),
+      med, clock: seen?.clock ?? {},
+      segs: tids.map(tid => ({ id: tid, ms: sumExp(byTest[tid] || []) || 1000 })),
+      homeMs: sumExp(cases.filter(c => c.duration_ms != null)),     // answered, on the lap's scale
+      estMs: cases.reduce((a, c) => a + (c.duration_ms ?? exp(c)), 0),
       caseStates: cases.map(c => c.status),
       caseScores: cases.map(judged),
       caseNames: cases.map(c => `${tName(c.test_id)}/${c.case_id}`),
@@ -3965,7 +3971,7 @@ async function viewSpeedtest() {
     mode = "done"; replayCtx = null;
     paintTrack(fin.segs);
     const lap = fin.segs.reduce((a, s) => a + s.ms, 0) || 1;
-    paintCart(ok ? 1 : Math.min(.99, fin.doneMs / lap), fin.run.model, false,   // a stopped run is not home
+    paintCart(ok ? 1 : Math.min(.99, fin.homeMs / lap), fin.run.model, false,   // a stopped run is not home
       ok && allKit.leader?.m.model === fin.run.model);
     paintClock(fin.doneMs / 1000, `${flag} ${ok ? "finished" : fin.run.status}`);
     mainFuel.nm.textContent = `${flag} ${fin.run.model}`;
@@ -4121,14 +4127,19 @@ async function viewSpeedtest() {
   function tick() {
     if (mode === "live" && liveCtx) {
       const caseElapsed = liveCtx.hasRunning ? Math.max(0, Date.now() - liveCtx.caseStart) : 0;
-      const elapsed = liveCtx.doneMs + caseElapsed;
-      const remaining = Math.max(0, liveCtx.remaining - (Date.now() - liveCtx.fetchedAt));
+      // An answer tells only afterwards how much of its time was loading the
+      // model, which does not count. The clock never jumps back for that: it
+      // runs at half speed until it is right again.
+      const now = Date.now(), ck = liveCtx.clock, real = liveCtx.doneMs + caseElapsed;
+      const elapsed = ck.ms == null ? real : Math.max(real, ck.ms + (now - ck.at) / 2);
+      Object.assign(ck, { ms: elapsed, at: now });
+      const remaining = Math.max(0, liveCtx.remaining - (now - liveCtx.fetchedAt));
       // the bot lives inside the burning test's segment, crawling toward its
       // boundary in proportion to elapsed vs expected — an overrun saturates at
       // the boundary rather than drifting into the wrong test
       const total = liveCtx.segs.reduce((a, s) => a + s.ms, 0) || 1;
       const burnFrac = liveCtx.curExp ? caseElapsed / liveCtx.curExp : 0;
-      const pos = Math.min(1, (liveCtx.doneMs + Math.min(caseElapsed, liveCtx.curExp)) / total);
+      const pos = Math.min(1, (liveCtx.homeMs + Math.min(caseElapsed, liveCtx.curExp)) / total);
       paintTrack(liveCtx.segs);
       paintCart(pos, liveCtx.run.model, liveCtx.hasRunning, false, true);
       // ticked rivals ride the same clock
@@ -4143,7 +4154,7 @@ async function viewSpeedtest() {
           elapsed + remaining <= gt
             ? ` · ${fmtDur((gt - elapsed - remaining) / 1000)} ahead of ${liveCtx.rival.m.model}`
             : ` · ${fmtDur((elapsed + remaining - gt) / 1000)} behind ${liveCtx.rival.m.model}`) : null);
-      mainFuel.t.textContent = `${fmtDur(elapsed / 1000)} / ~${fmtDur(total / 1000)}`;
+      mainFuel.t.textContent = `${fmtDur(elapsed / 1000)} / ~${fmtDur(liveCtx.estMs / 1000)}`;
       paintFuel(liveCtx.caseStates, liveCtx.caseNames, liveCtx.caseMs,
         liveCtx.hasRunning ? burnFrac : null,
         Math.max(0, caseElapsed - (liveCtx.curExp || 0)), liveCtx.curTid,
