@@ -3563,13 +3563,16 @@ async function viewSpeedtest() {
     const ang = Math.atan2((p2.y - pt.y) * sy, (p2.x - pt.x) * sx) * 180 / Math.PI;
     return [x, y, ang];
   }
-  function paintBot(b, pos, name, thinking, isLeader, lane, live) {
+  // `slot`: place in the queue at the flag. The first one home stands on the
+  // line, the next ones below it with their names beside them
+  function paintBot(b, pos, name, thinking, isLeader, lane, live, slot = 0) {
     b.div.style.display = pos == null ? "none" : "";
+    b.div.classList.toggle("parked", slot > 0);
     b.div.classList.toggle("think", !!thinking);
     if (pos == null) return;
     const [x, y, ang] = ringPt(pos, lane);
     b.div.style.left = x.toFixed(1) + "px";
-    b.div.style.top = y.toFixed(1) + "px";
+    b.div.style.top = (y + slot * Math.max(14, ring.clientHeight / 10)).toFixed(1) + "px";
     b.div.classList.toggle("lab-below", (lane || 0) < -0.4);
     // heading left → mirror the bot instead of letting it ride upside-down.
     // Two traps: the angle must be unwrapped so heading never jumps ±360°,
@@ -3690,17 +3693,21 @@ async function viewSpeedtest() {
   // historical pace bots riding alongside a LIVE run — dimmed (.hist),
   // positioned where each model was at the same wall-clock in its own lap
   const liveExtras = new Map();
-  // where the ticked rivals were after `elapsed` ms, best standing on top; a
-  // finished bot leaves the track instead of piling up on the flag
-  function paintRivals(elapsed, remaining, segs, atFlag) {
+  // who is home after `t` ms, in the order they got there
+  const homeBy = (racers, t) => racers.filter(r => t >= r.total).sort((a, b) => a.total - b.total);
+  // where the ticked rivals were after `elapsed` ms, best standing on top;
+  // `ahead`: places at the flag that are already taken
+  function paintRivals(elapsed, remaining, segs, atFlag, ahead = 0) {
     const total = segs.reduce((a, s) => a + s.ms, 0) || 1;
+    const home = homeBy([...liveExtras.values()], elapsed);
     liveExtras.forEach(r => {
       const own = Math.min(elapsed, r.total);
       const done = own >= r.total;
-      const rpos = done ? null : trackPos(r.ownSeg, segs, total, own);
+      const rpos = done ? 1 : trackPos(r.ownSeg, segs, total, own);
       const f = racerFuel(r.caseRows, own);
       const rbf = f.burnI >= 0 ? (own - f.burnStart) / f.ms[f.burnI] : null;
-      paintBot(r.bot, rpos, r.name, !done && !atFlag, false, r.lane);
+      paintBot(r.bot, rpos, r.name, !done && !atFlag, false, done ? 0 : r.lane, false,
+        done ? home.indexOf(r) + ahead : 0);
       r.fuel.t.textContent = done
         ? `🏁 ${fmtDur(r.total / 1000)}`
         : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
@@ -3957,13 +3964,15 @@ async function viewSpeedtest() {
     const ok = fin.run.status === "completed", flag = ok ? "🏁" : "■";
     mode = "done"; replayCtx = null;
     paintTrack(fin.segs);
-    paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
+    const lap = fin.segs.reduce((a, s) => a + s.ms, 0) || 1;
+    paintCart(ok ? 1 : Math.min(.99, fin.doneMs / lap), fin.run.model, false,   // a stopped run is not home
+      ok && allKit.leader?.m.model === fin.run.model);
     paintClock(fin.doneMs / 1000, `${flag} ${ok ? "finished" : fin.run.status}`);
     mainFuel.nm.textContent = `${flag} ${fin.run.model}`;
     mainFuel.t.textContent = fmtDur(fin.doneMs / 1000);
     paintFuel(fin.caseStates, fin.caseNames, fin.caseMs, null, 0, null, RACER_COLORS[0], fin.caseScores);
     mainFuel.n.textContent = ok ? "" : `${fin.caseMs.filter((_, i) => fin.caseStates[i] !== "aborted").length} of ${fin.caseStates.length} answered`;
-    paintRivals(fin.doneMs, 0, fin.segs, true);
+    paintRivals(fin.doneMs, 0, fin.segs, true, ok ? 1 : 0);
     statusLine.innerHTML = "";
     appx(statusLine, el("span", null, flag),
       ` ${ok ? "finished in" : fin.run.status + " after"} ${fmtDur(fin.doneMs / 1000)}`,
@@ -4041,6 +4050,7 @@ async function viewSpeedtest() {
           score: judged(c) })));
     }));
     clearExtras();
+    paintCart(null);                    // the bot of a finished live run
     const rk = makeKit(new Set(base));
     const rival = single ? rk.rivalFor(racers[0].name) : null;
     racers.forEach((r, i) => {
@@ -4153,14 +4163,16 @@ async function viewSpeedtest() {
       const pool = cand.length ? cand : visible;
       const winner = finished && pool.length
         ? pool.reduce((a, b) => a.total < b.total ? a : b) : null;
+      const home = homeBy(visible, vT);
       replayCtx.racers.forEach(r => {
         if (r.hidden) return;
         const own = Math.min(vT, r.total);
         const pos = trackPos(r.ownSeg, replayCtx.segs, replayCtx.sharedTotal, own);
         const f = racerFuel(r.caseRows, own);
         const burnFrac = f.burnI >= 0 ? (own - f.burnStart) / f.ms[f.burnI] : null;
-        paintBot(r.bot, pos, r.name, pos < 1,
-          winner ? r === winner : false, r.lane);
+        const slot = home.indexOf(r);
+        paintBot(r.bot, slot < 0 ? pos : 1, r.name, slot < 0,
+          winner ? r === winner : false, slot < 0 ? r.lane : 0, false, Math.max(0, slot));
         r.fuel.t.textContent = finished
           ? `🏁 ${fmtDur(r.total / 1000)}`
           : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
@@ -4193,15 +4205,11 @@ async function viewSpeedtest() {
             ` ${winner.name} — lap ${fmtDur(winner.total / 1000)}`,
             wQual && replayCtx.rival
               ? ` (${beat ? "beat" : "vs"} ${replayCtx.rival.m.model} ${fmtDur(replayCtx.ghostTotal / 1000)})` : "");
-          paintCart(null);
         } else {
           const second = pool.map(r => r.total).sort((a, b) => a - b)[1];
           appx(statusLine, el("span", null, "🏆"),
             ` ${winner.name} wins — lap ${fmtDur(winner.total / 1000)}`,
             second ? ` (+${fmtDur((second - winner.total) / 1000)} to 2nd)` : "");
-          // bots stay parked at the flag — the winner keeps the cup
-          visible.forEach(r =>
-            paintBot(r.bot, 1, r.name, false, r === winner, r.lane));
         }
         mode = "done";              // hold the result — don't fall back to idle prompt
         paintBtn();                 // "stop the race" flips back to "replay selected"

@@ -416,6 +416,9 @@ h2 .sel-links a { font-family: var(--mono); }
 }
 /* inner-lane racers hang their label below, into the ring's interior */
 .tk-cart.lab-below .tk-cartlab { bottom: -18px; }
+/* below the finish line: the name goes beside the bot, or only in its gauge */
+.tk-cart.parked .tk-cartlab { left: calc(100% + 5px); bottom: 3px; transform: none; }
+@media (max-width: 760px) { .tk-cart.parked .tk-cartlab { display: none; } }
 /* historical pace bots riding a live race — present but subdued */
 .tk-cart.hist, .tk-fuel-row.hist { opacity: .45; }
 .ghost-cup { filter: grayscale(1) brightness(.75); font-size: 9px; }
