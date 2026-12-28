@@ -28,8 +28,9 @@ cases:
     grader:
       kind: multi
       graders:
+        # adresat; wniosek do urzędu nie wymaga zwrotu "Szanowny Panie"
         - kind: regex
-          pattern: "(Szanown|Szanowny|Wielmożn)"
+          pattern: "(Wójt|Burmistrz|Prezydent|Urz[ąę]d|Szanown|Wielmożn)"
           weight: 0.15
         - kind: regex
           pattern: "(wnioskuję|proszę o wydanie|zwracam się z (prośbą|wnioskiem))"

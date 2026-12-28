@@ -435,3 +435,28 @@ def test_now_names_the_running_case(app, monkeypatch):
     assert (r := app.get("/api/now").json()["run"])["case_id"] is None and r["case_started_at"] is None
     db.update_case(rid, "t", "a", status="running")
     assert (r := app.get("/api/now").json()["run"])["case_id"] == "a" and r["case_started_at"] >= r["started_at"]
+
+
+def test_a_rerun_of_one_case_leaves_the_others_in_the_review_queue(app):
+    db = DB(app.cfg.db_path)
+    for i, cases in enumerate(("ab", "a")):
+        rid = db.create_run("m", ["t"], len(cases), 42, {})
+        for c in cases:
+            db.add_case(rid, "t", c)
+            db.update_case(rid, "t", c, status="needs_review", response=f"answer {i}")
+        db._x("UPDATE runs SET status = 'completed', created_at = ? WHERE id = ?", (f"2026-01-0{i + 1}", rid))
+    items = app.get("/api/review").json()["items"]
+    assert {(c["case_id"], c["response"]) for c in items} == {("a", "answer 1"), ("b", "answer 0")}
+    assert app.get("/api/review/count").json()["n"] == 2 == sum(c["pending"] for c in db.leaderboard())
+
+
+def test_abort_says_when_a_run_belongs_to_a_terminal(app):
+    db = DB(app.cfg.db_path)
+    rid = db.create_run("m", ["t"], 1, 42, {})
+    assert app.post(f"/api/runs/{rid}/abort").status_code == 409        # queued in another process
+    db.start_run(rid)
+    (app.cfg.home / "run.lock").write_text(json.dumps({"run_id": rid}))
+    r = app.post(f"/api/runs/{rid}/abort")
+    assert r.status_code == 409 and "Ctrl+C" in r.json()["detail"] and db.get_run(rid)["status"] == "running"
+    (app.cfg.home / "run.lock").write_text("{}")                        # nobody holds it: left by a crash
+    assert app.post(f"/api/runs/{rid}/abort").json()["zombie"] and db.get_run(rid)["status"] == "aborted"

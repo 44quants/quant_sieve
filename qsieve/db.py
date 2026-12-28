@@ -347,21 +347,21 @@ class DB:
         return dict(row) if row else None
 
     _REVIEW = """WITH latest AS (
-                   SELECT c.test_id, r.model, MAX(r.created_at) AS latest_ts
+                   SELECT c.test_id, c.case_id, r.model, MAX(r.created_at) AS latest_ts
                    FROM case_results c JOIN runs r ON r.id = c.run_id
                    WHERE r.status IN ('completed', 'running')
-                   GROUP BY c.test_id, r.model
+                   GROUP BY c.test_id, c.case_id, r.model
                )
                SELECT {cols} FROM case_results c
                JOIN runs r ON r.id = c.run_id
-               JOIN latest l ON l.test_id = c.test_id AND l.model = r.model
+               JOIN latest l ON l.test_id = c.test_id AND l.case_id = c.case_id AND l.model = r.model
                             AND l.latest_ts = r.created_at
                WHERE c.status = 'needs_review'
                {tail}"""
 
     def review_queue(self, limit: int = 1000) -> list[dict]:
-        # Latest run per (model, test) wins — a re-run supersedes pending cases
-        # from older passes, so reviewers never see stale data. Running runs
+        # Latest run per (model, test, case) wins, as in leaderboard() — a re-run
+        # supersedes the same case of older passes, not its neighbours. Running runs
         # count too: their needs_review cases appear live and hide the old
         # pass immediately; queued/failed/aborted runs don't supersede.
         rows = self._q(self._REVIEW.format(

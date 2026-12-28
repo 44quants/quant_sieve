@@ -734,7 +734,11 @@ function connectBus() {
     busListeners.forEach(fn => fn({ type: "resync" }));
   };
   bus.onmessage = e => {
-    try { const ev = JSON.parse(e.data); busListeners.forEach(fn => fn(ev)); } catch {}
+    try {
+      const ev = JSON.parse(e.data);
+      if (ev.run_id) _heard.add(ev.run_id);
+      busListeners.forEach(fn => fn(ev));
+    } catch {}
   };
 }
 
@@ -755,15 +759,33 @@ async function refreshReviewBadge() {
   } catch {}
 }
 
+// A run from the CLI lives in another process and sends no events here. What
+// changed since the last look at the list is told in its place, so that every
+// page follows such a run as well.
+const _heard = new Set();         // runs that do send events
+let _known = null;                // run id -> the run as last seen
+function tellChanges(runs) {
+  const was = _known;
+  _known = new Map(runs.map(r => [r.id, r]));
+  if (!was) return;
+  for (const r of runs) {
+    const old = was.get(r.id);
+    if (_heard.has(r.id) || (old?.status === r.status && old.n_done === r.n_done)) continue;
+    const type = old?.status === r.status ? "case_done"
+      : ["running", "queued"].includes(r.status) ? "run_start" : "run_done";
+    busListeners.forEach(fn => fn({ type, run_id: r.id, n_done: r.n_done, polled: true }));
+  }
+}
+
 // Runs and Speedtest carry a dot while something runs (pulsing) or only waits
 // (steady). Runs from the CLI live in another process and send no events here,
 // so this is polled too.
 let _liveGen = 0;
 async function refreshLiveNav() {
   const gen = ++_liveGen;
-  let running = null, queued = 0;
+  let running = null, queued = 0, runs = null;
   try {
-    const { runs } = await api.get("/api/runs?limit=100");
+    ({ runs } = await api.get("/api/runs?limit=100"));
     running = runs.find(r => r.status === "running");
     queued = runs.filter(r => r.status === "queued").length;
   } catch {}                                // no answer: claim nothing
@@ -780,9 +802,10 @@ async function refreshLiveNav() {
     n.firstChild.className = "run-dot " + (state || "");
     n.lastChild.textContent = count ? ` ${running.n_done}/${running.n_cases}` : "";
   });
+  if (runs) tellChanges(runs);
 }
 busListeners.add(ev => {
-  if (["run_start", "case_done", "run_done", "resync"].includes(ev.type)) refreshLiveNav();
+  if (!ev.polled && ["run_start", "case_done", "run_done", "resync"].includes(ev.type)) refreshLiveNav();
 });
 
 // The label in the corner, and the panel behind it: what runs, on what, and
@@ -2758,7 +2781,7 @@ async function viewRuns() {
       if (Date.now() - s._t > 400) { s._t = Date.now(); paintLive(ev.run_id); }   // ~2fps, not per-token
     } else if (ev.type === "case_done") {
       const r = runs.find(x => x.id === ev.run_id);
-      if (r && r.n_done < r.n_cases) r.n_done++;
+      if (r) r.n_done = ev.n_done ?? Math.min(r.n_done + 1, r.n_cases);
       paintLive(ev.run_id);
     }
   };
@@ -2773,7 +2796,8 @@ async function viewRunDetail(id, query) {
   setActiveNav("runs");
   app.innerHTML = "";
   const focusTest = new URLSearchParams(query || "").get("test");
-  const data = await api.get("/api/runs/" + id);
+  const [data, pace] = await Promise.all([api.get("/api/runs/" + id),
+    api.get("/api/pacer").then(d => d.pacer).catch(() => ({}))]);
   const r = data.run;
   const meta = JSON.parse(r.model_meta_json || "{}");
 
@@ -2832,8 +2856,12 @@ async function viewRunDetail(id, query) {
       const done = cases.filter(c => c.duration_ms != null);
       let s = `⏱ ${fmtDur(el_)}`;
       if ((curStatus === "running" || curStatus === "queued") && done.length) {
+        // what each case usually takes: the agent tasks come last and are
+        // a hundred times longer than the questions before them
         const mean = done.reduce((a, c) => a + c.duration_ms, 0) / done.length;
-        s += ` · ETA ~${fmtDur(mean * (cases.length - done.length) / 1000)}`;
+        const left = cases.reduce((a, c) => a + (c.duration_ms != null ? 0 : Math.max(0,
+          (pace[c.test_id]?.[c.case_id] ?? mean) - (c.status === "running" ? estCaseElapsed(cases) * 1000 : 0))), 0);
+        s += ` · ETA ~${fmtDur(left / 1000)}`;
       }
       elapsedEl.textContent = s;
     }
@@ -3662,6 +3690,35 @@ async function viewSpeedtest() {
   // historical pace bots riding alongside a LIVE run — dimmed (.hist),
   // positioned where each model was at the same wall-clock in its own lap
   const liveExtras = new Map();
+  // where the ticked rivals were after `elapsed` ms, best standing on top; a
+  // finished bot leaves the track instead of piling up on the flag
+  function paintRivals(elapsed, remaining, segs, atFlag) {
+    const total = segs.reduce((a, s) => a + s.ms, 0) || 1;
+    liveExtras.forEach(r => {
+      const own = Math.min(elapsed, r.total);
+      const done = own >= r.total;
+      const rpos = done ? null : trackPos(r.ownSeg, segs, total, own);
+      const f = racerFuel(r.caseRows, own);
+      const rbf = f.burnI >= 0 ? (own - f.burnStart) / f.ms[f.burnI] : null;
+      paintBot(r.bot, rpos, r.name, !done && !atFlag, false, r.lane);
+      r.fuel.t.textContent = done
+        ? `🏁 ${fmtDur(r.total / 1000)}`
+        : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
+      const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color, f.scores, f.names);
+      r.fuel.n.textContent = `${left}/${f.states.length}`
+        + (atFlag && !done ? ` · ${fmtDur((r.total - own) / 1000)} behind` : "");
+      paintBurn(r.fuel, f.burnI >= 0 ? (atFlag ? "was at " : "burning ") : "",
+        f.burnI >= 0 ? el("span",
+          { style: `color:hsl(${hue(r.caseRows[f.burnI].tid)} 60% 62%)` },
+          r.caseRows[f.burnI].name) : null);
+      r._rem = r.total - own;
+    });
+    // lap total breaks the rem=0 tie so finishers stack in true order
+    [{ el: mainFuel.el, rem: remaining, tot: atFlag ? elapsed : total },
+     ...[...liveExtras.values()].map(r => ({ el: r.fuel.el, rem: r._rem, tot: r.total }))]
+      .sort((a, b) => a.rem - b.rem || a.tot - b.tot)
+      .forEach(x => rowsBox.append(x.el));
+  }
   function syncLiveExtras() {
     if (!liveCtx) {
       liveExtras.forEach(r => { r.bot.div.remove(); r.fuel.el.remove(); });
@@ -3698,12 +3755,16 @@ async function viewSpeedtest() {
         api.get(`/api/cell?model=${encodeURIComponent(n)}&test=${encodeURIComponent(tid)}`)
           .catch(() => null))).then(cells => {
         if (liveCtx?.run.id !== runId || !liveExtras.has(n)) return;
-        const real = [];
-        cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
+        const real = [], inRun = new Set(liveCtx.caseNames);   // it may run a part of a test
+        cells.forEach((d, i) => (d?.cases || []).filter(c => inRun.has(`${tName(liveCtx.tids[i])}/${c.case_id}`)).forEach(c => real.push(
           { tid: liveCtx.tids[i], name: `${tName(liveCtx.tids[i])}/${c.case_id}`,
             ms: c.duration_ms || 1000, status: c.status,
             score: judged(c) })));
-        if (real.length) r.caseRows = real;
+        if (!real.length) return;
+        r.caseRows = real;
+        r.ownSeg = {};
+        real.forEach(c => r.ownSeg[c.tid] = (r.ownSeg[c.tid] || 0) + c.ms);
+        r.total = real.reduce((a, c) => a + c.ms, 0);
       });
     });
     // inner-edge lanes: just inside the stroke (half-width ≈10 units),
@@ -3842,7 +3903,7 @@ async function viewSpeedtest() {
   function buildLive(run, cases) {
     // sweep replay/finished bots only on handover — pace bots survive polls
     if (mode !== "live" || liveCtx?.run.id !== run.id) clearExtras();
-    mode = "live";
+    mode = "live"; statusLine.title = "";
     fuelCard.style.display = "";
     fuelColor(mainFuel, RACER_COLORS[0]);   // live strip = live bot's color
     mainFuel.nm.innerHTML = "";
@@ -3891,42 +3952,58 @@ async function viewSpeedtest() {
     paintBtn();
   }
 
+  // chequered flag — hold the final frame, the rivals where they were
+  function finish(fin) {
+    const ok = fin.run.status === "completed", flag = ok ? "🏁" : "■";
+    mode = "done"; replayCtx = null;
+    paintTrack(fin.segs);
+    paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
+    paintClock(fin.doneMs / 1000, `${flag} ${ok ? "finished" : fin.run.status}`);
+    mainFuel.nm.textContent = `${flag} ${fin.run.model}`;
+    mainFuel.t.textContent = fmtDur(fin.doneMs / 1000);
+    paintFuel(fin.caseStates, fin.caseNames, fin.caseMs, null, 0, null, RACER_COLORS[0], fin.caseScores);
+    mainFuel.n.textContent = ok ? "" : `${fin.caseMs.filter((_, i) => fin.caseStates[i] !== "aborted").length} of ${fin.caseStates.length} answered`;
+    paintRivals(fin.doneMs, 0, fin.segs, true);
+    statusLine.innerHTML = "";
+    appx(statusLine, el("span", null, flag),
+      ` ${ok ? "finished in" : fin.run.status + " after"} ${fmtDur(fin.doneMs / 1000)}`,
+      ok ? [...liveExtras.values()].sort((a, b) => a.total - b.total).map(r => el("span", { class: "tk-gap" },
+        ` · ${fmtDur(Math.abs(r.total - fin.doneMs) / 1000)} ${r.total > fin.doneMs ? "ahead of" : "behind"} ${r.name}`)) : null);
+    statusLine.title = `${fin.run.model}: ${statusLine.textContent}`;     // many rivals do not fit
+    renderRows(); paintBtn();
+  }
+
   async function pollLive() {
     const d = await api.get("/api/runs?limit=50").catch(() => null);
-    const running = d?.runs?.find(r => r.status === "running");
-    const queued = d?.runs?.find(r => r.status === "queued");
+    if (!d) return;                    // no answer is not a finish
+    const running = d.runs.find(r => r.status === "running");
+    const queued = d.runs.find(r => r.status === "queued");
     if (!running) {
       livePending = queued || null;
-      const fin = liveCtx;
+      let fin = liveCtx;
       liveCtx = null;                  // clear FIRST so the table drops its ●
       if (fin) {                       // the run just wrote results — refresh
-        const [nl, np] = await Promise.all([   // before the table repaints
+        const [nl, np, det] = await Promise.all([   // before the table repaints
           api.get("/api/leaderboard").catch(() => null),
-          api.get("/api/pacer").catch(() => null)]);
+          api.get("/api/pacer").catch(() => null),
+          api.get("/api/runs/" + fin.run.id).catch(() => null)]);
+        // the last look was before the last answer
+        if (det && mode === "live") {
+          liveCtx = fin;               // the same race: its rivals stay
+          buildLive(det.run, det.cases || []);
+          fin = liveCtx; liveCtx = null;
+        }
         if (nl?.models) lb = nl;
         if (np?.pacer) pacer = np.pacer;
         allKit = makeKit(null);
       }
       setScope(null);
-      if (mode === "live") {           // chequered flag — hold the final frame
-        statusLine.innerHTML = "";
-        appx(statusLine, el("span", null, "🏁"), ` ${fin.run.model} — finished`);
-        clearExtras();                 // pace bots leave the track
-        paintCart(1, fin.run.model, false, allKit.leader?.m.model === fin.run.model);
-        paintClock(fin.doneMs / 1000, "🏁 finished");
-        mainFuel.nm.innerHTML = "";    // strip keeps the result, drops "live"
-        appx(mainFuel.nm, "🏁 ", fin.run.model);
-        // freeze the tank: nothing is burning once the run is done
-        paintFuel(fin.caseStates.map(s =>
-          ["error", "timeout", "aborted"].includes(s) ? s : "scored"),
-          null, fin.caseMs, null, 0, null, RACER_COLORS[0], fin.caseScores);
-      } else if (queued) {
+      if (mode === "live" && fin) finish(fin);
+      else if (queued) {
         statusLine.textContent = `⧖ next on the grid — ${queued.model} (${JSON.parse(queued.test_ids_json || "[]").length} tests)`;
       } else if (mode !== "replay" && mode !== "done") {
         statusLine.textContent = "Tick models below, then hit replay";
       }
-      liveCtx = null;
-      if (mode === "live") { mode = "idle"; renderRows(); paintBtn(); }
       return;
     }
     livePending = running;
@@ -3985,7 +4062,7 @@ async function viewSpeedtest() {
     });
     mainFuel.el.style.display = single ? "" : "none";
     fuelCard.style.display = "";
-    mode = "replay";
+    mode = "replay"; statusLine.title = "";
     replayCtx = { segs, racers, single, rival, rk,
                   sharedTotal: segs.reduce((a, s) => a + s.ms, 0) || 1,
                   ghostTotal: rival ? rk.proj(rival.m, base) : 0,
@@ -4044,32 +4121,8 @@ async function viewSpeedtest() {
       const pos = Math.min(1, (liveCtx.doneMs + Math.min(caseElapsed, liveCtx.curExp)) / total);
       paintTrack(liveCtx.segs);
       paintCart(pos, liveCtx.run.model, liveCtx.hasRunning, false, true);
-      // ticked rivals ride the same clock — where each was at elapsed;
-      // a finished bot leaves the track instead of piling up on the flag
-      liveExtras.forEach(r => {
-        const own = Math.min(elapsed, r.total);
-        const done = own >= r.total;
-        const rpos = done ? null : trackPos(r.ownSeg, liveCtx.segs, total, own);
-        const f = racerFuel(r.caseRows, own);
-        const rbf = f.burnI >= 0 ? (own - f.burnStart) / f.ms[f.burnI] : null;
-        paintBot(r.bot, rpos, r.name, !done, false, r.lane);
-        r.fuel.t.textContent = done
-          ? `🏁 ${fmtDur(r.total / 1000)}`
-          : `${fmtDur(own / 1000)} / ${fmtDur(r.total / 1000)}`;
-        const left = paintTicks(r.fuel.g, f.states, f.ms, rbf, r.color, f.scores, f.names);
-        r.fuel.n.textContent = `${left}/${f.states.length}`;
-        paintBurn(r.fuel, f.burnI >= 0 ? "burning " : "",
-          f.burnI >= 0 ? el("span",
-            { style: `color:hsl(${hue(r.caseRows[f.burnI].tid)} 60% 62%)` },
-            r.caseRows[f.burnI].name) : null);
-        r._rem = r.total - own;
-      });
-      // standings order — least time to the flag on top, like a live race;
-      // lap total breaks the rem=0 tie so finishers stack in true order
-      [{ el: mainFuel.el, rem: remaining, tot: total },
-       ...[...liveExtras.values()].map(r => ({ el: r.fuel.el, rem: r._rem, tot: r.total }))]
-        .sort((a, b) => a.rem - b.rem || a.tot - b.tot)
-        .forEach(x => rowsBox.append(x.el));
+      // ticked rivals ride the same clock
+      paintRivals(elapsed, remaining, liveCtx.segs);
       paintClock(elapsed / 1000,
         [el("span", { class: "live-dot" }, "●"), " live — answering time"]);
       const gt = liveCtx.rival ? kit.proj(liveCtx.rival.m, liveCtx.tids) : 0;

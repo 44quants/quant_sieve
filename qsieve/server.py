@@ -397,7 +397,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "DELETE /api/models/<name>?export=true|false&files=true|false — export=true (default) saves that zip to <home>/exports first; files=false keeps the model files of a [[servers]] entry",
                 ],
                 "judge_pending": [
-                    "GET /api/review — list needs_review cases from the latest run per model+test only (a re-run supersedes older pending; rubric+reference attached)",
+                    "GET /api/review — list needs_review cases from the latest run per model+test+case (a re-run supersedes older pending; rubric+reference attached)",
                     "POST /api/review/judge {model:'qwen4-256k:35b-a3b-q4_K_M'} — empty body fields = whole queue; or scope: {result_ids:[..]} / {run_id:'..'} / {for_model:'<benchmarked model>'}",
                     "GET /api/review/count — {n} pending, without the payload",
                     "GET /api/review/judge — poll job {running,done,total,judged,errors,aborted}; POST /api/review/judge/abort cancels (queued, between cases, or mid-generation)",
@@ -1066,6 +1066,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                 state.db.set_run_status(run_id, "aborted", finished=True)
                 state.db.abort_open_cases(run_id)
                 return {"ok": True, "zombie": True}
+        if run["status"] in ("running", "queued"):
+            raise HTTPException(409, "this run belongs to `qsieve run` in a terminal: press Ctrl+C there")
         return {"ok": False}
 
     # ------------------------------------------------------------ review
