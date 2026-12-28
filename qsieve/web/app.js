@@ -824,7 +824,8 @@ const enginePanel = (() => {
   function runCard() {
     const r = now?.run;
     if (!r) return el("div", { class: "ep-idle" }, "No test is running. A test starts the model it needs by itself.");
-    const s = r.started_at ? (Date.now() - new Date(r.started_at)) / 1000 - r.done_s : null;
+    const s = r.case_started_at ? (Date.now() - new Date(r.case_started_at)) / 1000
+      : r.started_at ? (Date.now() - new Date(r.started_at)) / 1000 - r.done_s : null;
     return el("a", { class: "ep-run", href: "#/run/" + r.id, onclick: () => close() },
       el("div", { class: "ep-name" }, el("span", { class: "live-dot" }, "● "), r.model),
       el("div", { class: "ep-sub" }, r.case_id ? `${r.test_id} / ${r.case_id}` : "loading the model"),
@@ -2820,8 +2821,9 @@ async function viewRunDetail(id, query) {
     const key = `${rc.test_id}/${rc.case_id}`;
     if (key === caseStartKey && caseStartAt) return (Date.now() - caseStartAt) / 1000;
     caseStartKey = key;
-    // page opened mid-case: approximate start = run start + completed durations
-    caseStartAt = t0run != null ? t0run + doneDurSum(cs) : Date.now();
+    // without its own start time (older runs): run start + completed durations
+    caseStartAt = rc.started_at ? Date.parse(rc.started_at)
+      : t0run != null ? t0run + doneDurSum(cs) : Date.now();
     return (Date.now() - caseStartAt) / 1000;
   }
   function tickTimes() {
@@ -3446,8 +3448,9 @@ async function viewSpeedtest() {
       el("div", { class: "tk-fuel-top" },
         bl,
         el("span", { class: "tk-fuel-name", "data-tip": "fuel = remaining cases (width ∝ time)",
-          style: color ? `color:${color}` : "" }, nm, t)),
-      el("div", { class: "tk-fuel-line" }, g, n));
+          style: color ? `color:${color}` : "" }, nm, t, n)),
+      // the gauge alone, so that every racer's strip has the same length
+      el("div", { class: "tk-fuel-line" }, g));
     return { el: rowEl, g, n, bl, bw, bx, ico, nm, t };
   }
   // (re)color a strip — live rows take the live bot's color, replay rows
@@ -3849,7 +3852,14 @@ async function viewSpeedtest() {
     const doneMs = cases.reduce((a, c) => a + (c.duration_ms || 0), 0);
     const runningCase = cases.find(c => c.status === "running");
     const startedAt = run.started_at ? Date.parse(run.started_at) : Date.now();
-    const caseStart = startedAt + doneMs;      // est. start of the current case
+    // Only answering counts, as in the laps of the rivals: not the start of the
+    // server. A run by an older version does not say when a case began; then it
+    // is the moment this page saw it, or a guess for the first one it sees.
+    const curKey = runningCase && `${runningCase.test_id}/${runningCase.case_id}`;
+    const seen = liveCtx?.run.id === run.id ? liveCtx : null;
+    const caseStart = runningCase?.started_at ? Date.parse(runningCase.started_at)
+      : !seen ? startedAt + doneMs
+      : seen.curKey === curKey ? seen.caseStart : Date.now();
     const exp = c => pacer[c.test_id]?.[c.case_id] ?? 120000;
     let remaining = 0;
     cases.forEach(c => {
@@ -3859,7 +3869,7 @@ async function viewSpeedtest() {
       else remaining += exp(c);
     });
     liveCtx = {
-      run, doneMs, caseStart, remaining, fetchedAt: Date.now(),
+      run, doneMs, caseStart, curKey, remaining, fetchedAt: Date.now(),
       curName: runningCase ? `${tName(runningCase.test_id)}/${runningCase.case_id}` : "between cases",
       segs: tids.map(tid => ({ id: tid,
         ms: (byTest[tid] || []).reduce((a, c) => a + (c.duration_ms ?? exp(c)), 0) || 1000 })),
@@ -4032,7 +4042,7 @@ async function viewSpeedtest() {
       const pos = Math.min(1, (liveCtx.doneMs + Math.min(caseElapsed, liveCtx.curExp)) / total);
       paintTrack(liveCtx.segs);
       paintCart(pos, liveCtx.run.model, liveCtx.hasRunning, false, true);
-      // ticked rivals ride the same wall-clock — where each was at elapsed;
+      // ticked rivals ride the same clock — where each was at elapsed;
       // a finished bot leaves the track instead of piling up on the flag
       liveExtras.forEach(r => {
         const own = Math.min(elapsed, r.total);
@@ -4059,7 +4069,7 @@ async function viewSpeedtest() {
         .sort((a, b) => a.rem - b.rem || a.tot - b.tot)
         .forEach(x => rowsBox.append(x.el));
       paintClock(elapsed / 1000,
-        [el("span", { class: "live-dot" }, "●"), " live — wall clock"]);
+        [el("span", { class: "live-dot" }, "●"), " live — answering time"]);
       const gt = liveCtx.rival ? kit.proj(liveCtx.rival.m, liveCtx.tids) : 0;
       statusLine.innerHTML = "";
       appx(statusLine, el("span", null, el("span", { class: "live-dot" }, "●"), el("span", { class: "status running" }, " live")),

@@ -261,7 +261,7 @@ def finish(runner, rid, s=15):
 
 def test_a_run_on_a_server(fake, tmp_path):
     (tmp_path / "t.yaml").write_text(TEST)
-    cfg = cfg_with(tmp_path, fake(delay=0.3, quant="1.75-bit"))
+    cfg = cfg_with(tmp_path, fake(delay=1.1, quant="1.75-bit"))
     db = DB(cfg.db_path)
     r = Runner(cfg, db, load_all([tmp_path])[0], server.EventBus())
     rid = r.launch(RunJob(["t"], "tiny:7b", {}))
@@ -271,6 +271,7 @@ def test_a_run_on_a_server(fake, tmp_path):
     assert (meta["engine"], meta["engine_version"], meta["quantization_level"]) == ("llama.cpp", "b999", "1.75-bit")
     c = db.get_cases(rid)[0]
     assert (c["score_auto"], c["tps"], c["prompt_tps"], c["thinking"]) == (100, 30.5, 400, "hm ")
+    assert c["started_at"] > run["started_at"]             # a case's clock leaves out the start of the server
     assert r.engines.states(max_age=0) == {"tiny:7b": "down"}
 
 
@@ -369,7 +370,7 @@ def test_old_runner_name_still_works(tmp_path):
 
 def test_old_databases_get_the_new_columns(tmp_path):
     db = DB(tmp_path / "q.db")
-    for t, cols in (("runs", ("error", "telemetry_json")), ("case_results", ("load_ms", "prompt_tps"))):
+    for t, cols in (("runs", ("error", "telemetry_json")), ("case_results", ("load_ms", "prompt_tps", "started_at"))):
         for c in cols:
             db._conn.execute(f"ALTER TABLE {t} DROP COLUMN {c}")
     db._conn.execute("INSERT INTO runs(id, model, created_at) VALUES ('r', 'm', '2026')")
@@ -377,3 +378,5 @@ def test_old_databases_get_the_new_columns(tmp_path):
     db._conn.commit()
     db = DB(tmp_path / "q.db")
     assert db.get_run("r")["telemetry_json"] == "{}" and db.get_run("r")["error"] is None
+    db.add_case("r", "t", "a")
+    assert db.get_cases("r")[0]["started_at"] is None

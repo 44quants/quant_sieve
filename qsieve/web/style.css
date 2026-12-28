@@ -435,15 +435,18 @@ h2 .sel-links a { font-family: var(--mono); }
 .tk-fuel-row { display: flex; flex-direction: column; gap: 3px; }
 .tk-fuel-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .tk-fuel-line { display: flex; align-items: center; gap: 8px; }
+/* name · time · cases left; only the name gives way when it gets narrow */
 .tk-fuel-name {
   font-family: var(--mono); font-size: 10.5px; color: var(--dim);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  text-align: right;
+  white-space: nowrap; min-width: 0;
+  display: flex; justify-content: flex-end; align-items: baseline; gap: 8px;
 }
+.tk-fuel-name .tk-fuel-t, .tk-fuel-name .tk-fuel-n { flex-shrink: 0; }
+.tk-fuel-name .tk-fuel-n:not(:empty)::before { content: "· "; }
 .tk-fuel-ico { display: inline-flex; vertical-align: -1px; }
 .tk-livetag { margin-left: 10px; }
 .tk-livetxt { color: var(--accent); }
-.tk-fuel-nm { margin-right: 8px; }
+.tk-fuel-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tk-fuel-t { color: var(--fg2); font-size: 10.5px; }
 .tk-fuel-n { color: var(--dim); font-size: 10.5px; white-space: nowrap; }
 .tk-fuel-burn {
@@ -787,6 +790,10 @@ input[type=checkbox] { accent-color: var(--accent); }
 .tk-fuel-line .gauge { min-width: 0; overflow: hidden; }
 .tk-cart.nameless .tk-cartlab { display: none; }
 .tk-fuel-top > :last-child { flex-shrink: 0; max-width: 70%; }
+@media (max-width: 760px) {      /* the running case above, name and numbers on their own line */
+  .tk-fuel-top { flex-wrap: wrap; row-gap: 1px; }
+  .tk-fuel-top > :last-child { max-width: 100%; }
+}
 
 /* ---------- engines and servers ---------- */
 .chip.engine { color: var(--accent2); border-color: rgba(167,139,250,.35); }

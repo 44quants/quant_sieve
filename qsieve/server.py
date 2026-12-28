@@ -748,7 +748,8 @@ def create_app(cfg: Config | None = None) -> FastAPI:
             out["run"] = {
                 "id": run["id"], "model": registry_name(run["model"]), "started_at": run["started_at"],
                 "n_done": run["n_done"], "n_cases": run["n_cases"],
-                # a case has no start time of its own; the finished ones before it tell
+                "case_started_at": c["started_at"] if c else None,
+                # for a run that an older version started: the finished cases tell
                 "done_s": sum(x["duration_ms"] or 0 for x in cases) / 1000,
                 "test_id": c["test_id"] if c else None, "case_id": c["case_id"] if c else None,
                 "limit_s": None,

@@ -428,3 +428,10 @@ def test_now_names_the_running_case(app, monkeypatch):
     assert d["run"] is None
     assert d["gpus"] == [{"index": 0, "name": "RTX 3090", "used_gb": 12.0, "total_gb": 24,
                           "busy_pct": 50, "temp_c": 60, "watts": 200}]
+    db = DB(app.cfg.db_path)
+    rid = db.create_run("m", ["t"], 1, 42, {})
+    db.start_run(rid)
+    db.add_case(rid, "t", "a")
+    assert (r := app.get("/api/now").json()["run"])["case_id"] is None and r["case_started_at"] is None
+    db.update_case(rid, "t", "a", status="running")
+    assert (r := app.get("/api/now").json()["run"])["case_id"] == "a" and r["case_started_at"] >= r["started_at"]

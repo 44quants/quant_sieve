@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS case_results (
     thinking TEXT,
     done_reason TEXT,
     created_at TEXT NOT NULL,
+    started_at TEXT,
     load_ms INTEGER,
     prompt_tps REAL,
     UNIQUE(run_id, test_id, case_id)
@@ -106,6 +107,7 @@ class DB:
                     ("case_results", "prompt_tps", "REAL"),
                     ("runs", "error", "TEXT"),
                     ("runs", "telemetry_json", "TEXT NOT NULL DEFAULT '{}'"),
+                    ("case_results", "started_at", "TEXT"),        # 4
                 ):
                     have = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})")}
                     if col not in have:
@@ -314,6 +316,8 @@ class DB:
         )
 
     def update_case(self, run_id: str, test_id: str, case_id: str, **fields: Any) -> None:
+        if fields.get("status") == "running":
+            fields["started_at"] = _now()
         sets, args = [], []
         for k, v in fields.items():
             if isinstance(v, (dict, list)):

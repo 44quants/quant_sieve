@@ -376,6 +376,7 @@ class Runner:
                     if workdir:
                         shutil.rmtree(workdir, ignore_errors=True)
                     self.engines.acquire(job.model, _abort)
+                    self.db.update_case(run_id, spec.id, case.id, status="running")   # its clock starts again
                     chat, transcript, workdir = _ask()
                     if not _abort() and self.engines.gone(job.model):
                         if workdir:
