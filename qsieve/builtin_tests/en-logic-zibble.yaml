@@ -11,7 +11,7 @@ labels:
   domain: logic
   lang: en
 runner: chat
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
@@ -87,12 +87,14 @@ cases:
       - ember beats frost
       - frost beats thorn
       - thorn beats ember
-      - if both players show the same token, the player holding the crown wins
-      - the crown changes hands only after a draw
+      - if both players show the same token, the player holding the crown wins the round
+      - after every round in which both players showed the same token, the crown
+        passes to the other player; after any other round it stays where it is
 
-      Ben holds the crown. Round 1: Anna frost, Ben frost. Round 2: Anna ember, Ben ember.
+      Ben holds the crown before round 1.
+      Round 1: Anna frost, Ben frost. Round 2: Anna ember, Ben ember.
       Who wins round 2?
-      Answer with exactly one word: anna, ben, or draw.
+      Answer with exactly one word: anna or ben.
     grader:
       kind: last_line
       expected: anna
