@@ -3447,7 +3447,7 @@ async function viewSpeedtest() {
     const rowEl = el("div", { class: "tk-fuel-row" },
       el("div", { class: "tk-fuel-top" },
         bl,
-        el("span", { class: "tk-fuel-name", "data-tip": "fuel = remaining cases (width ∝ time)",
+        el("span", { class: "tk-fuel-name", "data-tip": "fuel = remaining cases (width ∝ time) · gray = answered, not judged yet",
           style: color ? `color:${color}` : "" }, nm, t, n)),
       // the gauge alone, so that every racer's strip has the same length
       el("div", { class: "tk-fuel-line" }, g));
@@ -3568,8 +3568,10 @@ async function viewSpeedtest() {
   // Ticks persist across frames (rebuild only on state change — no strobing).
   // Burnt shells tint by case score (good/mid/bad = scoreClass buckets) so a
   // slow-but-accurate lap reads green even when the gasoline was slow-burning;
-  // scoreless shells (needs_review, synth rows) stay neutral amber, hard
+  // answers that nobody has judged yet (and synth rows) stay gray, hard
   // failures (error/timeout/aborted) stay loud red.
+  // the automatic score of an answer that waits for review is provisional
+  const judged = c => c.status === "needs_review" ? null : c.score_human ?? c.score_auto;
   const shellCls = s => s == null ? "" : s >= 70 ? " good" : s >= 40 ? " mid" : " bad";
   const fuelStates = new WeakMap();
   // More cases than the gauge has room for: neighbours share a shell.
@@ -3614,7 +3616,7 @@ async function viewSpeedtest() {
         const ms = caseMs?.[i];
         tick.dataset.tip = names[i]
           + (ms ? ` · ${["pending", "queued", "running"].includes(s) ? "~" : ""}${fmtDur(ms / 1000)}` : "")
-          + (scores?.[i] != null ? ` · ${Math.round(scores[i])}` : "");
+          + (scores?.[i] != null ? ` · ${Math.round(scores[i])}` : s === "needs_review" ? " · to review" : "");
       } else tick.removeAttribute("data-tip");
       tick.className = s === "running" ? "burn"
                 : s === "pending" || s === "queued" ? ""
@@ -3700,7 +3702,7 @@ async function viewSpeedtest() {
         cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
           { tid: liveCtx.tids[i], name: `${tName(liveCtx.tids[i])}/${c.case_id}`,
             ms: c.duration_ms || 1000, status: c.status,
-            score: c.score_human ?? c.score_auto })));
+            score: judged(c) })));
         if (real.length) r.caseRows = real;
       });
     });
@@ -3744,7 +3746,7 @@ async function viewSpeedtest() {
       cells.forEach((d, i) => (d?.cases || []).forEach(c => real.push(
         { tid: tids[i], name: `${tName(tids[i])}/${c.case_id}`,
           ms: c.duration_ms || 1000, status: c.status,
-          score: c.score_human ?? c.score_auto })));
+          score: judged(c) })));
       if (real.length) r.caseRows = real;
     });
     return r;
@@ -3874,7 +3876,7 @@ async function viewSpeedtest() {
       segs: tids.map(tid => ({ id: tid,
         ms: (byTest[tid] || []).reduce((a, c) => a + (c.duration_ms ?? exp(c)), 0) || 1000 })),
       caseStates: cases.map(c => c.status),
-      caseScores: cases.map(c => c.score_human ?? c.score_auto),
+      caseScores: cases.map(judged),
       caseNames: cases.map(c => `${tName(c.test_id)}/${c.case_id}`),
       caseMs: cases.map(c => c.duration_ms ?? exp(c)),
       curExp: runningCase ? exp(runningCase) : 0,
@@ -3959,7 +3961,7 @@ async function viewSpeedtest() {
       cells.forEach((d, i) => (d?.cases || []).forEach(c => r.caseRows.push(
         { tid: r.tids[i], name: `${tName(r.tids[i])}/${c.case_id}`,
           ms: c.duration_ms || 1000, status: c.status,
-          score: c.score_human ?? c.score_auto })));
+          score: judged(c) })));
     }));
     clearExtras();
     const rk = makeKit(new Set(base));
