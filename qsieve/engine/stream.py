@@ -72,7 +72,9 @@ class _Cancel:
 # repeats compresses to almost nothing. The limits are strict on purpose: a
 # correct step-by-step simulation also repeats itself, down to a ratio of about
 # 0.1. Checked on 1349 stored answers: no solved case would have been cut.
-LOOP_WINDOW = 12_000      # characters looked at
+# The long view is for loops with a long round: one model went through the same
+# list of 800 words 75 times, and 12,000 characters hold only three rounds.
+LOOP_VIEWS = (12_000, 48_000)     # characters looked at
 LOOP_RATIO = 0.06         # compressed size / size
 LOOP_EVERY = 2_000        # new characters between two looks
 
@@ -97,10 +99,9 @@ class Answer:
         self._unchecked += len(delta)
         if self._unchecked >= LOOP_EVERY:
             self._unchecked = 0
-            self._recent = self._recent[-LOOP_WINDOW:]
-            raw = self._recent.encode()
-            self.looping = (len(self._recent) == LOOP_WINDOW
-                            and len(zlib.compress(raw)) < LOOP_RATIO * len(raw))
+            self._recent = self._recent[-LOOP_VIEWS[-1]:]
+            views = [self._recent[-n:].encode() for n in LOOP_VIEWS if len(self._recent) >= n]
+            self.looping = any(len(zlib.compress(raw)) < LOOP_RATIO * len(raw) for raw in views)
 
     def _mark(self) -> None:
         self.last_at = time.monotonic()

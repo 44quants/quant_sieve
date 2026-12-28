@@ -305,6 +305,17 @@ def test_a_model_that_repeats_itself_is_stopped(fake, tmp_path):
     assert 12_000 <= len(case["thinking"]) < 100_000
 
 
+def test_a_loop_with_a_long_round_is_stopped():
+    from qsieve.engine.stream import Answer
+    a, said = Answer(), 0
+    words = [f'"{i * 7919 % 99991:x}q" no e. ' for i in range(400)]      # one round: about 5,000 characters
+    while not a.looping and said < 200_000:
+        for w in words:
+            a.think(w)
+            said += len(w)
+    assert said < 80_000
+
+
 def test_a_long_simulation_is_not_a_loop():
     from qsieve.engine.stream import Answer
     a, x = Answer(), 7
