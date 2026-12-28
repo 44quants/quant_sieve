@@ -11,7 +11,7 @@ labels:
   domain: summarization
   lang: pl
 runner: chat
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
@@ -32,7 +32,7 @@ cases:
       Akcję sfinansowano z trzech źródeł: zbiórki społecznej (47 tys.
       złotych), dotacji wojewódzkiego konserwatora zabytków (60 tys. złotych)
       oraz darowizny krajowej sieci marketów budowlanych, która przekazała
-      materiały o wartości 23 tys. złotych. Łączny koszt prac wyniósł
+      materiały o wartości 21 tys. złotych. Łączny koszt prac wyniósł
       128 tysięcy złotych.
 
       Prace prowadziła ekipa sześciu wolontariuszy pod kierownictwem

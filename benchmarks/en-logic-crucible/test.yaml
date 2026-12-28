@@ -1,0 +1,263 @@
+id: en-logic-crucible
+name: "Crucible: simulation & search puzzles"
+description: >-
+  Six closed-world puzzles that require genuine step-by-step simulation or
+  state-space search: a chip-firing ring, a branching register machine,
+  Josephus elimination, jug-pouring BFS, bounded reachability, and a
+  two-heap take-away game. Answers are recomputed by a solver-verifier
+  from the same seeded params the model saw, so instances are fresh each
+  run and there is no memorization shortcut. Designed to saturate-proof
+  the top of the leaderboard.
+category: english/logic
+tags: [english, reasoning, anti-contamination, hard, simulation, search]
+labels:
+  origin: ai
+  domain: logic
+  lang: en
+runner: ollama
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 32768
+  timeout_s: 900
+  keep_alive: 10m
+cases:
+  - id: pebble-ring
+    weight: 1.0
+    params:
+      a: {type: int, min: 0, max: 5}
+      t: {type: int, min: 8, max: 14}
+      n: {type: int, min: 20, max: 40}
+      k: {type: int, min: 0, max: 5}
+    prompt: |
+      Six pots stand in a ring, numbered 0, 1, 2, 3, 4, 5 clockwise. Each
+      pot's neighbours are the adjacent numbers — pot 0 neighbours pots
+      5 and 1.
+
+      One "step" works like this: every pot that currently holds 2 or
+      more pebbles gives exactly 1 pebble to each of its two neighbours.
+      All pots give SIMULTANEOUSLY (decide who gives based on the counts
+      at the start of the step, then move the pebbles).
+
+      At the start, pot {a} holds {t} pebbles and every other pot is
+      empty. How many pebbles does pot {k} hold after exactly {n} steps?
+      IMPORTANT: answer with ONLY the final number on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: registers
+    weight: 1.0
+    params:
+      a: {type: int, min: 5, max: 20}
+      b: {type: int, min: 1, max: 9}
+      n: {type: int, min: 12, max: 25}
+      m: {type: int, min: 5, max: 9}
+    prompt: |
+      Three registers hold integers. Initially A = {a}, B = {b}, C = 0.
+
+      Repeat the following block exactly {n} times:
+
+          if A is even:
+              A := A / 2      (exact halving, stays integer)
+              C := C + B
+          otherwise:
+              A := 3A + 1
+              B := (2B + 1) mod {m}
+
+      Both assignments inside a branch happen together, using the values
+      from the start of that iteration. After all {n} iterations, what
+      is the value of A + B + C?
+      IMPORTANT: answer with ONLY the final number on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: josephus
+    weight: 1.5
+    params:
+      n: {type: int, min: 12, max: 25}
+      k: {type: int, min: 3, max: 7}
+    prompt: |
+      {n} coins numbered 1 through {n} lie in a circle in clockwise
+      order (coin {n} sits next to coin 1).
+
+      Counting begins at coin 1, which says "one". Proceeding clockwise,
+      each remaining coin says the next number; the coin that says
+      "{k}" is removed from the circle. Counting then resumes at the
+      next remaining coin clockwise, which says "one" again. This
+      repeats until a single coin remains.
+
+      What is the number of the last remaining coin?
+      IMPORTANT: answer with ONLY the coin number on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: jugs
+    weight: 1.5
+    params:
+      a: {type: int, min: 8, max: 12}
+      b: {type: int, min: 3, max: 7}
+      t: {type: int, min: 2, max: 7}
+    prompt: |
+      You have a well with unlimited water and two unmarked jugs: one
+      holds exactly {a} litres, the other exactly {b} litres. Both start
+      empty.
+
+      Allowed operations (each counts as one move):
+        - fill a jug completely from the well
+        - empty a jug completely onto the ground
+        - pour from one jug into the other until the source is empty
+          or the destination is full
+
+      Goal: some jug contains exactly {t} litres. What is the MINIMUM
+      number of moves needed? If it cannot be done, answer "impossible".
+      IMPORTANT: answer with ONLY the number of moves, or the word
+      impossible, on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: token-strip
+    weight: 1.5
+    params:
+      p: {type: choice, options: [2, 3]}
+      q: {type: choice, options: [2, 3]}
+      t: {type: int, min: 1, max: 11}
+    prompt: |
+      A strip of 12 squares is numbered 0 through 11. A token starts on
+      square 0. On each move you may move the token exactly {p} squares
+      forward (toward higher numbers) or exactly {q} squares backward
+      (toward lower numbers). A move that would land outside squares
+      0–11 is not allowed.
+
+      Can the token ever reach square {t}, in any number of moves?
+      IMPORTANT: answer with ONLY the word yes or the word no on the
+      last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: two-heaps
+    weight: 2.0
+    params:
+      a: {type: int, min: 6, max: 15}
+      b: {type: int, min: 5, max: 14}
+    prompt: |
+      Two heaps contain {a} and {b} stones. Two players alternate turns.
+      On a turn, a player chooses one heap and removes from it any
+      positive multiple of the number of stones currently in the OTHER
+      heap (removing the whole heap is allowed). The player who empties
+      a heap wins the game immediately.
+
+      Both players play optimally. Does the FIRST or the SECOND player
+      win?
+      IMPORTANT: answer with ONLY the word first or the word second on
+      the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: pebble-ring-deep
+    weight: 2.5
+    timeout_s: 1200
+    params:
+      a: {type: int, min: 0, max: 7}
+      t: {type: int, min: 15, max: 25}
+      n: {type: int, min: 40, max: 80}
+      k: {type: int, min: 0, max: 7}
+    prompt: |
+      Eight pots stand in a ring, numbered 0 through 7 clockwise. Each
+      pot's neighbours are the adjacent numbers — pot 0 neighbours pots
+      7 and 1.
+
+      One "step" works like this: every pot that currently holds 2 or
+      more pebbles gives exactly 1 pebble to each of its two neighbours.
+      All pots give SIMULTANEOUSLY (decide who gives based on the counts
+      at the start of the step, then move the pebbles).
+
+      At the start, pot {a} holds {t} pebbles and every other pot is
+      empty. How many pebbles does pot {k} hold after exactly {n} steps?
+      IMPORTANT: answer with ONLY the final number on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: registers-carry
+    weight: 2.5
+    timeout_s: 1200
+    params:
+      a: {type: int, min: 5, max: 15}
+      b: {type: int, min: 3, max: 9}
+      n: {type: int, min: 20, max: 35}
+      m: {type: int, min: 10, max: 17}
+    prompt: |
+      Three registers hold integers. Initially A = {a}, B = {b}, C = 0.
+
+      Repeat the following block exactly {n} times:
+
+          A := A + B
+          if A >= {m}:
+              A := A - {m}
+              C := C + 1
+          B := B + C
+
+      The three updates happen in the order shown, each using the most
+      recent values. After all {n} iterations, what is A + B + C?
+      IMPORTANT: answer with ONLY the final number on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: jugs-3
+    weight: 2.5
+    timeout_s: 1200
+    params:
+      a: {type: int, min: 9, max: 13}
+      b: {type: int, min: 5, max: 8}
+      c: {type: int, min: 3, max: 6}
+      t: {type: int, min: 2, max: 8}
+    prompt: |
+      You have a well with unlimited water and three unmarked jugs
+      holding exactly {a}, {b} and {c} litres. All start empty.
+
+      Allowed operations (each counts as one move):
+        - fill a jug completely from the well
+        - empty a jug completely onto the ground
+        - pour from one jug into another until the source is empty
+          or the destination is full
+
+      Goal: some jug contains exactly {t} litres. What is the MINIMUM
+      number of moves needed? If it cannot be done, answer "impossible".
+      IMPORTANT: answer with ONLY the number of moves, or the word
+      impossible, on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: orbit
+    weight: 2.5
+    timeout_s: 1200
+    params:
+      x: {type: int, min: 1, max: 29}
+      p: {type: int, min: 3, max: 17}
+      c: {type: int, min: 1, max: 20}
+      m: {type: int, min: 30, max: 60}
+    prompt: |
+      Define a sequence of integers: x₀ = {x}, and for every i ≥ 0,
+
+          x_(i+1) = (x_i · {p} + {c}) mod {m}
+
+      (mod = remainder after division by {m}, always non-negative.)
+
+      The sequence eventually repeats a value it produced before. Find
+      the FIRST value in the sequence that appears more than once — that
+      is, the value at the smallest index i such that x_i occurs again
+      at some later index.
+      IMPORTANT: answer with ONLY that value on the last line.
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: heaps-opening
+    weight: 3.0
+    timeout_s: 1200
+    params:
+      a: {type: int, min: 15, max: 35}
+      b: {type: int, min: 6, max: 15}
+    prompt: |
+      Two heaps contain {a} and {b} stones ({a} is the larger heap).
+      Two players alternate turns. On a turn, a player chooses one heap
+      and removes from it any positive multiple of the number of stones
+      currently in the OTHER heap (removing the whole heap is allowed).
+      The player who empties a heap wins the game immediately.
+
+      Both players play optimally. On the very first move, the first
+      player must remove stones from the larger heap (there are no legal
+      alternatives). How many stones must REMAIN in the larger heap
+      after that move for the first player to have a forced win?
+      If the first player loses no matter what, answer "lost".
+      IMPORTANT: answer with ONLY the number of remaining stones, or
+      the word lost, on the last line.
+    grader: {kind: verify_script, script: verify.sh}

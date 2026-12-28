@@ -11,7 +11,7 @@ labels:
   domain: writing
   lang: pl
 runner: chat
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
@@ -46,7 +46,8 @@ cases:
             - 25: poprawna formuła wnioskowa i uzasadnienie
             - 25: język urzędowy — formalna polszczyzna, brak kolokwializmów
             - 15: poprawność językowa (interpunkcja, fleksja)
-            - 10: zwroty grzecznościowe na właściwych miejscach
+            - 10: zwroty grzecznościowe (np. „Z poważaniem"; wniosek nie wymaga
+              „Szanowny Panie")
           weight: 0.6
   - id: podanie-o-prace
     prompt: |
@@ -57,8 +58,9 @@ cases:
     grader:
       kind: multi
       graders:
+        # zwrot do adresata albo sam adresat
         - kind: regex
-          pattern: "(Szanown|Szanowny|Wielmożn)"
+          pattern: "(Szanown|Wielmożn|Dyrek)"
           weight: 0.15
         - kind: regex
           pattern: "(zwracam się z|proszę|wnioskuję|wyrażam (chęć|gotowość))"
@@ -72,6 +74,7 @@ cases:
             - 25: kompletna struktura pisma
             - 25: treść dopasowana do stanowiska bibliotekarza
             - 25: formalny język urzędowy
-            - 15: poprawność językowa
+            - 15: poprawność językowa, także odmiana nazwy miasta
+              („w Kolnie Starym")
             - 10: zwroty grzecznościowe
           weight: 0.6

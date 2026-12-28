@@ -306,6 +306,23 @@ under test is injected automatically. Grade with `verify_script`.
 | `pl-tlumaczenie` | polish/tlumaczenie | EN→PL translation |
 | `agentic-*` | agentic/coding | OpenCode: fix code, write scripts |
 
+### Optional suites
+
+`benchmarks/` holds harder suites that are not installed by default. Copy the
+ones you want into the `tests` folder of your QuantSieve home:
+
+```bash
+cp -r benchmarks/{agentic-forge,agentic-frontier,en-logic-crucible} ~/.local/share/quantsieve/tests/
+```
+
+| Suite | What it checks |
+|---|---|
+| `agentic-forge` | five OpenCode tasks that follow a written spec: a stack machine, an expiring store, a config merge, a parser, an optimizer |
+| `agentic-frontier` | four harder OpenCode tasks, see below |
+| `en-logic-crucible` | eleven simulation and search puzzles with new numbers for each seed |
+
+After changing a suite here, copy it again: runs use the copy.
+
 ### Frontier agent benchmark
 
 [agentic-frontier](benchmarks/agentic-frontier/test.yaml) is an optional

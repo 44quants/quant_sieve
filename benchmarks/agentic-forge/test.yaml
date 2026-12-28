@@ -1,0 +1,287 @@
+id: agentic-forge
+name: "Forge: spec-conformance agentic tasks"
+description: >
+  Five OpenCode agentic cases where naive implementations fail hidden
+  checks: a stack-VM interpreter with truncated-division semantics
+  (Python's // is a trap), an expiring key-value store with planted
+  staleness bugs, a config deep-merge where null means delete, a
+  pebble-expression parser with non-Python operator semantics, and a
+  stack-VM optimizer where folding must remap jump targets.
+  Graders live outside the workspace and probe edge cases, so reading
+  the spec precisely matters more than happy-path coding.
+category: agentic/coding
+tags: [agentic, python, spec-conformance, debugging, hard]
+labels:
+  origin: ai
+  domain: agentic
+runner: opencode
+version: 1
+defaults:
+  temperature: 0.0
+  seed: 42
+  num_ctx: 16384
+  timeout_s: 900
+  keep_alive: 10m
+cases:
+  - id: vm-run
+    weight: 2.0
+    prompt: |
+      The workspace contains `SPEC.md` — the complete specification of a
+      small stack machine — and `example.prog`, a sample program.
+
+      Task: create `vm.py` so that `python3 vm.py <program_file>` runs a
+      program and produces exactly the output the spec defines. Read
+      SPEC.md VERY carefully — some operations have unusual semantics.
+      Do not modify SPEC.md. Work autonomously — do not ask questions.
+    workspace:
+      SPEC.md: |
+        # Stack machine specification
+
+        A program is a text file with one instruction per line. Lines
+        that are blank or whose first non-space character is '#' are
+        ignored. After ignoring them, the remaining instructions are
+        numbered 0, 1, 2, ... — jump targets refer to these numbers.
+
+        The machine has a single stack of integers. "Pop b, pop a" means
+        b is the top of the stack. Programs are guaranteed valid: stack
+        never underflows, jump targets exist.
+
+        Instructions:
+          PUSH n    push integer n (n may be negative)
+          ADD       pop b, pop a, push a + b
+          SUB       pop b, pop a, push a - b
+          MUL       pop b, pop a, push a * b
+          DIV       pop b, pop a; if b is 0 print "DIV0" and halt,
+                    else push a / b TRUNCATED TOWARD ZERO
+                    (e.g. -7/2 = -3, not -4)
+          MOD       pop b, pop a; if b is 0 print "DIV0" and halt,
+                    else push a - b*trunc(a/b)
+                    (result takes the sign of a: -7 mod 3 = -1)
+          DUP       push a copy of the top value
+          SWAP      exchange the top two values
+          DROP      pop and discard the top value
+          PRINT     pop and print the value on its own line
+          JZ k      pop a value; if it is 0, jump to instruction k
+          JMP k     jump to instruction k
+          HALT      stop execution
+
+        Program output is exactly the lines produced by PRINT and the
+        DIV0 error — nothing else may be printed.
+      example.prog: |
+        # prints 8 then 1
+        PUSH 3
+        PUSH 5
+        ADD
+        PRINT
+        PUSH 7
+        PUSH 2
+        MOD
+        PRINT
+        HALT
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: expiring-store
+    weight: 1.5
+    prompt: |
+      The workspace contains `store.py` — a key-value store with
+      per-key time-to-live — and `SPEC.md` describing the required
+      behaviour. The implementation is buggy: some operations ignore
+      expiry.
+
+      Task: fix `store.py` so it fully satisfies SPEC.md. Do not modify
+      SPEC.md. Work autonomously — do not ask questions.
+    workspace:
+      SPEC.md: |
+        # Expiring key-value store
+
+        `Store` keeps string keys mapped to arbitrary values, each with
+        a TTL in seconds set at write time.
+
+        Semantics:
+          - `set(key, value, ttl_seconds)` stores the value; the key
+            expires once `now >= set_time + ttl_seconds` (a key whose
+            TTL has just been reached IS expired).
+          - `get(key)` returns the stored value, or `None` if the key
+            was never set, was deleted, or is expired.
+          - `delete(key)` removes the key if present.
+          - `keys()` returns the list of currently live keys.
+          - `len(store)` is the number of currently live keys.
+          - Re-setting an existing key refreshes its expiry.
+
+        An expired key must behave exactly as if it had never been set:
+        invisible to `get`, `keys()`, and `len()`. The module reads the
+        current time via `time.time()` (this is monkeypatched in tests).
+      store.py: |
+        import time
+
+
+        class Store:
+            def __init__(self):
+                self._data = {}
+                self._exp = {}
+
+            def set(self, key, value, ttl):
+                self._data[key] = value
+                self._exp[key] = time.time() + ttl
+
+            def get(self, key):
+                return self._data.get(key)
+
+            def delete(self, key):
+                self._data.pop(key, None)
+                self._exp.pop(key, None)
+
+            def keys(self):
+                return list(self._data)
+
+            def __len__(self):
+                return len(self._data)
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: merge-config
+    weight: 1.5
+    prompt: |
+      The workspace contains `config.py` with a `merge` stub and
+      `SPEC.md` describing exact merge semantics.
+
+      Task: implement `merge(base, overlay)` in `config.py` so it fully
+      satisfies SPEC.md. Do not modify SPEC.md. Work autonomously —
+      do not ask questions.
+    workspace:
+      SPEC.md: |
+        # Deep-merge semantics
+
+        `merge(base, overlay)` combines two JSON-like structures and
+        returns a NEW object:
+
+          - If both values for a key are dicts, they are merged
+            recursively.
+          - In every other case — different types, lists, scalars —
+            the overlay value REPLACES the base value wholesale.
+          - The value `None` in the OVERLAY means "delete this key";
+            the key must be absent from the result (deleting a key that
+            does not exist is fine).
+          - `None` in the BASE is an ordinary value and is kept.
+          - Neither input may be mutated, and the result must share no
+            mutable structure with either input (deep independence).
+      config.py: |
+        def merge(base, overlay):
+            """Deep-merge overlay onto base per SPEC.md."""
+            raise NotImplementedError
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: parser-eval
+    weight: 3.0
+    timeout_s: 1200
+    prompt: |
+      The workspace contains `SPEC.md` — the specification of a small
+      expression language — `eval.py` (a stub) and `example.expr`.
+
+      Task: implement `eval.py` so that `python3 eval.py <file>` prints
+      the value of every expression in the file, one per line. Several
+      language rules are DELIBERATELY unusual — implement what SPEC.md
+      says, not what you expect. Do not modify SPEC.md. Work
+      autonomously — do not ask questions.
+    workspace:
+      SPEC.md: |
+        # Expression language specification
+
+        Input: one expression per line. Blank lines and lines whose
+        first non-space character is '#' are skipped. For each
+        expression print its integer value on its own line. If an
+        expression triggers the DIV0 rule, print "DIV0" for that line
+        and STOP — no further lines are processed.
+
+        Grammar: integers (non-negative), binary operators
+        `+ - * / ^`, unary minus `-`, parentheses, and functions
+        `min(a,b)` / `max(a,b)`. Whitespace may appear anywhere.
+
+        Semantics — several rules are NOT the usual ones:
+
+          - Precedence, tightest first:
+              parentheses > unary minus > ^ > * / > + -
+            So `-2^2` means `(-2)^2` = 4.
+          - `^` is LEFT-associative: `2^3^2` means `(2^3)^2` = 64.
+          - `+ - * /` are left-associative as usual.
+          - `/` is integer division TRUNCATED TOWARD ZERO:
+            `-7/2` = -3 and `7/-2` = -3.
+          - Division by zero: the DIV0 rule above.
+          - If the exponent of `^` is a negative integer, the result
+            is 0 (e.g. `2^(0-5)` = 0).
+
+        Usage: `python3 eval.py <file>`. Inputs are well-formed.
+      eval.py: |
+        import sys
+
+        # implement per SPEC.md: print one value per expression line
+        raise NotImplementedError
+      example.expr: |
+        # demo
+        3+4*2
+        min(3,7)+max(10,2)
+    grader: {kind: verify_script, script: verify.sh}
+
+  - id: vm-opt
+    weight: 3.0
+    timeout_s: 2400
+    prompt: |
+      The workspace contains `SPEC.md` — the specification of a small
+      stack machine (the same family you may have seen) AND a list of
+      required optimizations — plus `optimize.py` (a stub) and
+      `example.prog`.
+
+      Task: implement `optimize.py` so that `python3 optimize.py
+      <program>` prints an OPTIMIZED program (same syntax) that is
+      semantically identical under the machine spec — and actually
+      shorter whenever optimizations apply. The jump-target
+      renumbering rule is the hard part; read SPEC.md very carefully.
+      Do not modify SPEC.md. Work autonomously — do not ask questions.
+    workspace:
+      SPEC.md: |
+        # Stack machine + optimizer specification
+
+        Program format: one instruction per line; blank lines and lines
+        whose first non-space character is '#' are ignored. After
+        ignoring them, instructions are numbered 0,1,2,... — jump
+        targets refer to these numbers.
+
+        Instructions: PUSH n, ADD, SUB, MUL, DIV, MOD, DUP, SWAP, DROP,
+        PRINT, JZ k, JMP k, HALT. Semantics: standard stack machine.
+        "pop b, pop a" — b is top. ADD/SUB/MUL push a op b. DIV/MOD by
+        zero print "DIV0" and halt; otherwise truncated-toward-zero
+        division and a - b*trunc(a/b) for MOD. PRINT pops and prints a
+        line. JZ pops and jumps on 0. JMP jumps. HALT stops.
+
+        ## optimize.py contract
+
+        `python3 optimize.py <program>` prints an equivalent program to
+        stdout — one instruction per line. Required optimizations:
+
+          1. Constant folding: whenever PUSH x, PUSH y and then an
+             arithmetic op (ADD/SUB/MUL/DIV/MOD) appear adjacently,
+             replace all three with a single PUSH of the result,
+             computed with the machine's truncated-division semantics.
+             DIV/MOD with a zero divisor are NOT folded. Folding is
+             applied REPEATEDLY until no more folds are possible.
+          2. Dead-code elimination: remove every instruction that can
+             never execute — anything after HALT or an unconditional
+             JMP, unless the instruction is itself a jump target.
+          3. Jump renumbering: after removals, all JZ/JMP targets must
+             be renumbered to match the new instruction indices.
+
+        The output must mean the same thing: identical PRINT/DIV0
+        output for every input program.
+      optimize.py: |
+        import sys
+
+        # implement per SPEC.md: print optimized program to stdout
+        raise NotImplementedError
+      example.prog: |
+        PUSH 3
+        PUSH 4
+        ADD
+        PRINT
+        HALT
+        PUSH 9
+        PRINT
+    grader: {kind: verify_script, script: verify.sh}

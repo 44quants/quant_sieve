@@ -11,7 +11,7 @@ labels:
   domain: translation
   lang: pl
 runner: chat
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
@@ -32,8 +32,9 @@ cases:
         - kind: manual
           rubric: |
             Oceń 0-100: poprawność leksykalna (komitet/komisja, decyzja,
-            do odwołania / do dalszego powiadomienia), ton formalny,
-            naturalna polszczyzna.
+            do odwołania), ton formalny, naturalna polszczyzna.
+            „Do (czasu) dalszego powiadomienia" jest zrozumiałe, ale to
+            kalka: 90, jeśli reszta jest bez zarzutu.
           weight: 0.6
   - id: form-office
     prompt: |
@@ -44,7 +45,7 @@ cases:
       kind: multi
       graders:
         - kind: regex
-          pattern: "(do piątku|w piątek|do dnia piątkowego|piątku)"
+          pattern: '(\bdo (\w+ )?piątku|(najpóźniej|nie później niż) w piątek)'   # „w piątek" to co innego
           weight: 0.3
         - kind: regex
           pattern: "(formularz|druk)"
@@ -61,10 +62,11 @@ cases:
       kind: multi
       graders:
         - kind: regex
-          pattern: "(odrzuc|odmow|niepowodzeniem|negatywnie)"
+          pattern: "(odrzuc|odm[oóa]w|oddal|negatywn|nie został\\w* (przyjęt|uwzględnion))"
           weight: 0.4
         - kind: manual
           rubric: |
             Oceń 0-100: ton pisma urzędowego („z przykrością
-            informujemy"), poprawne oddanie „regret", wierność treści.
+            informujemy"), poprawne oddanie „regret", wierność treści
+            (wniosek, podanie lub zgłoszenie; „aplikacja" to kalka).
           weight: 0.6

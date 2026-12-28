@@ -1080,8 +1080,9 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         for it in items:
             rubric, reference, _ = grading_context(state.tests, it)
             detail = json.loads(it.get("grader_detail_json") or "{}")
-            detail["rubric"] = detail.get("rubric") or rubric
-            detail["reference"] = detail.get("reference") or reference
+            # the test as it is now, like the judge; the stored copy may be an old one
+            detail["rubric"] = rubric or detail.get("rubric", "")
+            detail["reference"] = reference or detail.get("reference", "")
             it["grader_detail_json"] = json.dumps(detail)
         return {"items": items}
 

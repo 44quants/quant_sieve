@@ -11,7 +11,7 @@ labels:
   domain: writing
   lang: pl
 runner: chat
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
@@ -31,8 +31,10 @@ cases:
     grader:
       kind: multi
       graders:
-        - kind: contains
-          forbidden: [hej, kolo, ogarnijcie, pozdro]
+        # całe słowa: „kolor" ani „wypadła" to nie kolokwializmy
+        - kind: regex
+          pattern: '^(?!.*\b(hej|kol(o|a|em)|ogarn\w*|pozdro)\b)'
+          dotall: true
           weight: 0.3
         - kind: regex
           pattern: "(Szanown|uprzejmie|proszę)"
@@ -42,13 +44,14 @@ cases:
             Oceń 0-100:
             - 30: formalny język, zero kolokwializmów
             - 30: zachowana treść (podatek, 3 tygodnie oczekiwania,
-              porównanie do innego urzędu, presja terminu)
+              znajomemu załatwiono podobną sprawę w tydzień, presja terminu)
             - 25: poprawna polszczyzna urzędowa
-            - 15: forma listu (zwrot, zakończenie)
+            - 15: forma listu (zwrot, zakończenie, podpis; potoczne
+              „Krysiek" w podpisie to drobna usterka)
           weight: 0.5
   - id: notatka-sluzbowa
     prompt: |
-      Przeredaguj notatkę na komunikatorze służbowym na oficjalną
+      Przeredaguj wiadomość z komunikatora służbowego na oficjalną
       notatkę służbową. Zachowaj fakty. Odpowiedz tylko treścią notatki.
 
       „szefie, drukarka na 2 pietrze znowu padła, serwis byl w zeszlym
@@ -58,11 +61,13 @@ cases:
     grader:
       kind: multi
       graders:
-        - kind: contains
-          forbidden: [szefie, padła, niby, cos]
-          weight: 0.3
         - kind: regex
-          pattern: "(informuję|zgłaszam|uprzejmie|proszę)"
+          pattern: '^(?!.*\b(szefie|padła|niby|cos|latają)\b)'
+          dotall: true
+          weight: 0.3
+        # fakty; notatka może być bezosobowa, bez „informuję" i „proszę"
+        - kind: contains
+          terms: [drukark, serwis, parter, piąt]
           weight: 0.2
         - kind: manual
           rubric: |
@@ -71,5 +76,7 @@ cases:
             - 30: zachowane fakty (drukarka na II piętrze, niedawny serwis,
               brak działania, kolejki na parterze, raporty na piątek)
             - 25: poprawność językowa
-            - 15: forma notatki służbowej
+            - 15: rzeczowa forma notatki, nie list ani wiadomość do „szefa".
+              Polecenie prosi tylko o treść: brak daty, adresata i podpisu
+              nie odejmuje punktów
           weight: 0.5

@@ -35,6 +35,26 @@ def test_numeric_reads_numbers(answer, expected, ok):
     assert (r.score == 1.0) is ok
 
 
+@pytest.mark.parametrize("test,case,answer,score", [
+    # a slang word inside another word is not slang
+    ("pl-redakcja", "mail-do-urzedu", "Szanowni Państwo, proszę o kolorowy druk, kolega czeka.", 1.0),
+    ("pl-redakcja", "mail-do-urzedu", "Hej,\nproszę o odpowiedź", 0.4),
+    # an impersonal note is as official as "informuję"
+    ("pl-redakcja", "notatka-sluzbowa",
+     "Drukarka wypadła z eksploatacji mimo serwisu; kolejki na parterze, raporty na piątek.", 1.0),
+    # "by Friday" is a deadline, not a day
+    ("pl-tlumaczenie", "form-office", "Proszę zwrócić podpisany formularz do piątku.", 1.0),
+    ("pl-tlumaczenie", "form-office", "Proszę zwrócić podpisany formularz w piątek.", 0.4),
+    ("pl-tlumaczenie", "regret-letter", "Z przykrością informujemy, że odmówiono przyjęcia wniosku.", 1.0),
+    ("pl-tlumaczenie", "regret-letter", "Państwa podanie nie zostało uwzględnione.", 1.0),
+    ("pl-tlumaczenie", "regret-letter", "Państwa wniosek został przyjęty.", 0.0),
+])
+def test_patterns_next_to_a_verdict(test, case, answer, score):
+    spec, _ = load_test_file(Path(server.__file__).parent / "builtin_tests" / f"{test}.yaml")
+    r = grade(next(c for c in spec.cases if c.id == case).grader, answer, GradeContext())
+    assert r.score == pytest.approx(score)
+
+
 needs_bwrap = pytest.mark.skipif(not sandbox.available(), reason="bubblewrap missing")
 
 
@@ -448,6 +468,21 @@ def test_a_rerun_of_one_case_leaves_the_others_in_the_review_queue(app):
     items = app.get("/api/review").json()["items"]
     assert {(c["case_id"], c["response"]) for c in items} == {("a", "answer 1"), ("b", "answer 0")}
     assert app.get("/api/review/count").json()["n"] == 2 == sum(c["pending"] for c in db.leaderboard())
+
+
+def test_review_shows_the_current_rubric_not_the_stored_copy(app):
+    (app.cfg.user_tests_dir / "t.yaml").write_text(
+        "id: t\nname: T\ncases:\n  - id: a\n    prompt: hi\n    grader: {kind: manual, rubric: new, reference: new too}\n")
+    db = DB(app.cfg.db_path)
+    rid = db.create_run("m", ["t", "gone"], 2, 42, {})
+    for test in ("t", "gone"):
+        db.add_case(rid, test, "a")
+        db.update_case(rid, test, "a", status="needs_review", response="x",
+                       grader_detail_json={"rubric": "old", "reference": "old"})
+    db._x("UPDATE runs SET status = 'completed' WHERE id = ?", (rid,))
+    shown = {c["test_id"]: json.loads(c["grader_detail_json"]) for c in app.get("/api/review").json()["items"]}
+    assert (shown["t"]["rubric"], shown["t"]["reference"]) == ("new", "new too")
+    assert shown["gone"]["rubric"] == "old"                              # the test was deleted since
 
 
 def test_abort_says_when_a_run_belongs_to_a_terminal(app):

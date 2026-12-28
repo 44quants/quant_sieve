@@ -10,7 +10,7 @@ labels:
   domain: linguistics
   lang: pl
 runner: chat
-version: 2
+version: 3
 defaults:
   temperature: 0.0
   seed: 42
@@ -26,7 +26,7 @@ cases:
       rubric: |
         Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
         100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
-      reference: "być złośliwym, naburmuszonym, w złym humorze, obrażonym"
+      reference: "być w złym humorze, rozdrażnionym, naburmuszonym, skłonnym się obrażać (nie: być wyniosłym, to „zadzierać nosa”)"
   - id: groch-o-sciane
     prompt: |
       Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „rzucać grochem o ścianę".
@@ -36,7 +36,7 @@ cases:
       rubric: |
         Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
         100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
-      reference: "bezskuteczne, bezużyteczne działanie, które nie przynosi efektu"
+      reference: "mówić, prosić lub tłumaczyć coś na próżno, bo druga strona nie słucha; szerzej: daremny wysiłek"
   - id: zablocki
     prompt: |
       Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „wyjść jak Zabłocki
@@ -46,20 +46,20 @@ cases:
       rubric: |
         Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
         100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
-      reference: "wyjść na czymś stratnie, stracić zamiast zarobić"
+      reference: "ponieść stratę na interesie, który miał przynieść zysk; źle na czymś wyjść"
   - id: dolki
     prompt: |
-      Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „kopać komuś dołki".
+      Wyjaśnij w jednym zdaniu, co znaczy wyrażenie „kopać pod kimś dołki".
       Odpowiedz tylko definicją.
     grader:
       kind: manual
       rubric: |
         Oceń, czy definicja poprawnie wyjaśnia znaczenie frazeologizmu.
         100 = poprawne znaczenie, 50 = częściowo/blisko, 0 = błędne lub puste.
-      reference: "szkodzić komuś, utrudniać mu życie, działać na jego niekorzyść"
+      reference: "podstępnie, po cichu działać na czyjąś szkodę, intrygować przeciw komuś"
   - id: wilk-z-lasu
     prompt: |
-      Wyjaśnij w jednym zdaniu, co znaczy przestrogę „nie wywołuj wilka
+      Wyjaśnij w jednym zdaniu, co znaczy przestroga „nie wywołuj wilka
       z lasu". Odpowiedz tylko definicją.
     grader:
       kind: manual

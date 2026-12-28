@@ -11,7 +11,7 @@ labels:
   domain: summarization
   lang: en
 runner: chat
-version: 1
+version: 2
 defaults:
   temperature: 0.0
   seed: 42
@@ -61,11 +61,12 @@ cases:
             - 40: captures that the old diesel ferry is being retired/replaced
             - 20: mentions the replacement is electric (and/or ~2027 timeline)
             - 20: notes there was opposition/controversy (captain, petition)
-            - 10: factual — no invented details
+            - 10: factual — no invented details (42 years is the time in
+              service, not the ferry's age)
             - 10: within the 3-sentence limit, fluent English
           reference: |
-            The town of Marsk voted to retire its 42-year-old diesel ferry
-            Skarv II and replace it with a battery-electric catamaran due in
+            The town of Marsk voted to retire its diesel ferry Skarv II after
+            42 years of service and replace it with a battery-electric catamaran due in
             2027. Despite objections from the ferry's captain and a rejected
             resident petition, the council will auction the vessel to fund a
             maritime museum exhibit.
