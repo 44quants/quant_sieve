@@ -444,8 +444,10 @@ def test_regrade_keeps_verdicts_and_skips_changed_questions(tmp_path):
 def test_now_names_the_running_case(app, monkeypatch):
     from qsieve.engine import gpu
     monkeypatch.setattr(gpu, "_smi", lambda q: [["0", "NVIDIA GeForce RTX 3090", "12288", "24576", "50", "60", "200.4"]])
+    monkeypatch.setattr(gpu, "RAPL", Path("/nowhere"))
+    monkeypatch.setattr(gpu, "_cpu", None)
     d = app.get("/api/now").json()
-    assert d["run"] is None
+    assert d["run"] is None and d["cpu_watts"] is None
     assert d["gpus"] == [{"index": 0, "name": "RTX 3090", "used_gb": 12.0, "total_gb": 24,
                           "busy_pct": 50, "temp_c": 60, "watts": 200}]
     db = DB(app.cfg.db_path)
@@ -455,6 +457,34 @@ def test_now_names_the_running_case(app, monkeypatch):
     assert (r := app.get("/api/now").json()["run"])["case_id"] is None and r["case_started_at"] is None
     db.update_case(rid, "t", "a", status="running")
     assert (r := app.get("/api/now").json()["run"])["case_id"] == "a" and r["case_started_at"] >= r["started_at"]
+
+
+def rapl(root, **zones):
+    for i, (name, uj) in enumerate(zones.items()):
+        z = root / f"intel-rapl:{i}"
+        z.mkdir(exist_ok=True)
+        for f, v in (("name", name.replace("_", "-")), ("energy_uj", uj), ("max_energy_range_uj", 10**9)):
+            (z / f).write_text(f"{v}\n")
+
+
+def test_a_run_counts_the_processor_when_it_may(tmp_path, monkeypatch):
+    from qsieve.engine import export, gpu
+    monkeypatch.setattr(gpu, "_smi", lambda q: [["1024", "100", "1800", "60"]])
+    monkeypatch.setattr(gpu, "RAPL", tmp_path)
+
+    def run():
+        t = gpu.Telemetry(every_s=0.05)
+        t.start()
+        time.sleep(0.12)
+        rapl(tmp_path, package_0=720 * 10**6, psys=5)      # from 900: it started over at 1000
+        time.sleep(0.12)
+        return t.stop()
+    assert "cpu_wh" not in run()                            # no counter when it started
+    rapl(tmp_path, package_0=900 * 10**6, psys=1)
+    used = run()
+    assert used["cpu_wh"] == round(820 / 3600, 1) and used["cpu_watt_avg"] > 0 and used["gpu_watt_avg"] == 100
+    assert export._energy({"gpu_wh": 10.0, "cpu_wh": 2.5}) == "12.5 Wh"
+    assert export._energy({"gpu_wh": 10.0}) == "10.0 Wh, GPU only" and export._energy({}) == "–"
 
 
 def test_a_rerun_of_one_case_leaves_the_others_in_the_review_queue(app):

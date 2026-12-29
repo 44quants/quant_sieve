@@ -109,6 +109,12 @@ def _count(n: int, word: str) -> str:
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+def _energy(t: dict[str, Any]) -> str:
+    if not t.get("gpu_wh"):
+        return "–"
+    return f"{t['gpu_wh']} Wh, GPU only" if t.get("cpu_wh") is None else f"{t['gpu_wh'] + t['cpu_wh']:.1f} Wh"
+
+
 def _table_md(head: list[str], rows: list[list[Any]], right: str = "") -> list[str]:
     """`right` names the columns with numbers."""
     def cell(v: Any) -> str:
@@ -215,7 +221,7 @@ def _report(db: DB, tests: dict[str, TestSpec], d: dict[str, Any]) -> str:
     out.append("## Runs\n")
     out += _table_md(["started", "status", "answers", "energy"], [
         [r["created_at"][:16].replace("T", " "), r["status"], f"{r['n_done']} of {r['n_cases']}",
-         f"{r['telemetry']['gpu_wh']} Wh" if (r.get("telemetry") or {}).get("gpu_wh") else "–"]
+         _energy(r.get("telemetry") or {})]
         for r in reversed(runs)], "answers,energy")
     out.append("---\n\nScores go from 0 to 100. The overall score is the mean of the category scores, from the "
                "latest finished answer to each question.\n\n"

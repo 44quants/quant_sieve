@@ -101,5 +101,7 @@ curl -H "$H" -X DELETE :8399/api/models/<name>    # model AND results, for good;
 - **A run evicts every resident ollama model, stops other configured
   servers** and owns the GPUs — don't use local models concurrently (unloads AND pollutes
   the timings being measured).
+- Energy is GPU + processor (`gpu_wh` + `cpu_wh` in a run's telemetry). Runs
+  without `cpu_wh` counted the GPUs only; compare those by `gpu_wh`.
 - Benchmark on an idle daemon; a QuantFlow agent run on the same box
   will get evicted by a benchmark launch.

@@ -870,6 +870,8 @@ const enginePanel = (() => {
       el("div", { class: "ep-sub ep-split" }, el("span", null, `${g.index} · ${g.name}`),
         el("span", null, `${g.used_gb} of ${g.total_gb} GB · ${g.busy_pct}% busy · ${g.temp_c} °C · ${g.watts} W`)),
       el("div", { class: "ep-bar" }, el("i", { style: `width:${g.used_gb / g.total_gb * 100}%` })))));
+    if (now?.cpu_watts != null) kids.push(el("div", { class: "ep-gpu" }, el("div", { class: "ep-sub ep-split" },
+      el("span", null, "Processor"), el("span", null, `${now.cpu_watts} W`))));
     kids.push(head(`Ollama${now?.ollama_version ? " " + now.ollama_version : ""}`,
       ollama.up ? plural(own.length, "model") : "does not answer"));
     kids.push(...mine.map(m => { const l = held[m.name];
@@ -1619,6 +1621,10 @@ function tradeoffChart(all) {
   return card;
 }
 
+// graphics cards and processor together; older runs know only the cards
+const whOf = t => (t.gpu_wh || 0) + (t.cpu_wh || 0);
+const fmtWh = wh => wh >= 1000 ? `${(wh / 1000).toFixed(1)} kWh` : `${Math.round(wh * 10) / 10} Wh`;
+
 // what a run took from the machine, in words
 function costLine(t) {
   if (!t.gpu_watt_avg && !t.vram_gb) return null;
@@ -1626,7 +1632,10 @@ function costLine(t) {
     t.vram_gb ? ["video memory", `${t.vram_gb} GB`, "the most it held at once, without what the desktop uses"] : null,
     t.ram_gb >= 1 ? ["RAM", `${t.ram_gb} GB`, "how much free memory went down"] : null,
     t.gpu_watt_avg ? ["GPU power", `${t.gpu_watt_avg} W`, `average over the run, peak ${t.gpu_watt_max} W, all GPUs together`] : null,
-    t.gpu_wh ? ["GPU energy", t.gpu_wh >= 1000 ? `${(t.gpu_wh / 1000).toFixed(1)} kWh` : `${t.gpu_wh} Wh`, "for the whole run"] : null,
+    t.cpu_watt_avg ? ["CPU power", `${t.cpu_watt_avg} W`, "average over the run, by the processor's own counter"] : null,
+    t.gpu_wh ? [t.cpu_wh == null ? "GPU energy" : "energy", fmtWh(whOf(t)), "for the whole run: " + (t.cpu_wh == null
+      ? "the graphics cards" : `graphics cards ${fmtWh(t.gpu_wh)}, processor ${fmtWh(t.cpu_wh)}`)
+      + ". The rest of the PC can't be measured."] : null,
     t.gpu_mhz_max ? ["GPU clock", `${t.gpu_mhz_max} MHz`, `the highest seen; it tells whether a clock limit was on. Hottest: ${t.gpu_temp_max}°C`] : null,
   ].filter(Boolean);
   return el("div", { class: "cost" }, bits.map(([k, v, tip]) =>
@@ -1676,7 +1685,7 @@ async function viewModel(name) {
   const loops = cs.filter(c => c.done_reason === "loop").length;
   // the largest run says most about what the model needs
   const costly = p.runs.filter(r => r.status === "completed").map(r => ({ r, t: JSON.parse(r.telemetry_json || "{}") }))
-    .filter(x => x.t.gpu_wh).sort((a, b) => b.r.n_cases - a.r.n_cases)[0];
+    .filter(x => x.t.gpu_wh && x.r.n_done).sort((a, b) => b.r.n_cases - a.r.n_cases)[0];
   const tile = (label, value, sub, cls) => value == null ? null : el("div", { class: "tile" },
     el("div", { class: "tile-l" }, label), el("div", { class: "tile-v " + (cls || "") }, value), el("div", { class: "tile-s" }, sub || ""));
   const r1 = v => v == null ? null : v >= 100 ? Math.round(v) : Math.round(v * 10) / 10;
@@ -1688,7 +1697,8 @@ async function viewModel(name) {
     tile("time per case", done.length ? fmtDur(median(done.map(c => c.duration_ms)) / 1000) : null, done.length ? `median · longest ${fmtDur(Math.max(...done.map(c => c.duration_ms)) / 1000)}` : ""),
     tile("thinking", Math.round(think) + "%", "of all text it wrote in chat tests"),
     costly ? tile("video memory", costly.t.vram_gb + " GB", costly.t.ram_gb >= 1 ? `and ${costly.t.ram_gb} GB of RAM` : "most at once") : null,
-    costly ? tile("GPU energy", r1(costly.t.gpu_wh / costly.r.n_done) + " Wh", `per case · ${costly.t.gpu_watt_avg} W on average`) : null));
+    costly ? tile(costly.t.cpu_wh == null ? "GPU energy" : "energy", r1(whOf(costly.t) / costly.r.n_done) + " Wh",
+      `per case · GPU ${costly.t.gpu_watt_avg} W${costly.t.cpu_watt_avg ? `, CPU ${costly.t.cpu_watt_avg} W` : ""} on average`) : null));
 
   // ---- category bars, with the other models' median as a mark
   const mine = catsOf(me), others = lb.models.filter(m => m !== me).map(catsOf);
@@ -1731,7 +1741,7 @@ async function viewModel(name) {
         el("td", { class: "mono" }, fmtWhen(r.created_at)), el("td", null, el("span", { class: "status " + r.status }, r.status)),
         el("td", { class: "mono dim" }, `${r.n_done}/${r.n_cases}`), el("td", { class: "mono dim" }, took),
         el("td", { class: "dim" }, engineOf(JSON.parse(r.model_meta_json || "{}"))),
-        el("td", { class: "dim" }, r.error || (t.gpu_wh ? `${t.gpu_wh} Wh · ${t.vram_gb} GB` : "–")));
+        el("td", { class: "dim" }, r.error || (t.gpu_wh ? `${fmtWh(whOf(t))}${t.cpu_wh == null ? " (GPU)" : ""} · ${t.vram_gb} GB` : "–")));
       tr.onclick = () => { location.hash = "#/run/" + r.id; };
       return tr;
     })))));

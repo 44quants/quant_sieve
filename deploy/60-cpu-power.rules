@@ -1,0 +1,10 @@
+# Lets the `wheel` group read how much energy the processor has used (RAPL), so
+# QuantSieve can count it without root. Read only.
+#
+# The kernel keeps this for root because precise power readings can give away
+# secrets of other programs (CVE-2020-8694). `wheel` can become root anyway.
+#
+#   sudo cp deploy/60-cpu-power.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload
+#   sudo udevadm trigger --action=change --subsystem-match=powercap
+ACTION=="add|change", SUBSYSTEM=="powercap", KERNEL=="intel-rapl:*", ATTR{name}=="package-*", RUN+="/usr/bin/chgrp wheel /sys%p/energy_uj", RUN+="/usr/bin/chmod 0440 /sys%p/energy_uj"

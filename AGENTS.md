@@ -166,6 +166,10 @@ curl -H "$H" -X POST :8399/api/models/relink -d '{"old":"<old name>","new":"<exi
   +repage -resize 240x240 -gravity center -background none -extent
   256x256 qsieve/web/apple-touch-icon.png`
 
+- A run's `telemetry_json` has `gpu_wh`, `gpu_watt_avg`, … and, if the
+  processor's counter may be read, `cpu_wh` and `cpu_watt_avg`. Runs without
+  them measured the cards only: never compare their totals with newer ones.
+
 ## Repo layout
 
 ```
@@ -175,7 +179,8 @@ qsieve/engine/        runner (queue+lock), graders, judge, opencode, sandbox
   stream.py             one streamed answer: time limit, abort, timing
   ollama.py, servers.py the two kinds of clients; same methods
   removal.py, export.py delete a model and all about it; its results as a zip
-  gpu.py                nvidia-smi: who holds memory, what a run cost
+  gpu.py                who holds GPU memory, what a run cost: nvidia-smi, and the
+                        processor's counter (RAPL, needs deploy/60-cpu-power.rules)
 qsieve/db.py          SQLite: runs, case_results, review overrides, notes
 qsieve/server.py      FastAPI REST + SSE + static UI
 qsieve/cli.py         typer CLI (serve/run/judge/list/leaderboard/results/...)

@@ -23,8 +23,8 @@ agentic tasks via OpenCode.
   knowledge cannot leak in. Seeded `params` regenerate numbers every run.
 - **Reproducibility.** Every run stores the model's digest, quantization
   level, parameter size, engine and its version, hardware string, seed and
-  all generation options, and what the run cost: video memory, RAM, GPU power
-  and energy, the highest clock.
+  all generation options, and what the run cost: video memory, RAM, power
+  and energy of GPUs and processor, the highest clock.
 - **Two runners.** `chat` — direct prompt/response. `opencode` —
   agentic tasks executed by OpenCode in headless mode inside disposable
   workspace sandboxes.
@@ -107,6 +107,23 @@ qsieve service uninstall
 ```
 
 One daemon serves one database; a second one refuses to start.
+
+### Energy
+
+Every run records what the graphics cards used (nvidia-smi). The processor
+counts its own energy too, but the kernel shows that to root only. This opens it
+to the `wheel` group, once and for good:
+
+```bash
+sudo cp deploy/60-cpu-power.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger --action=change --subsystem-match=powercap
+```
+
+It matters most for models that run partly on the processor. Without it, and in
+runs from before, energy means the graphics cards only, and the pages say "GPU".
+Compare such runs by their GPU figures. Board, memory, drives, fans and the
+power supply's losses are never included: nothing inside a PC measures them.
 
 ### Sandbox
 

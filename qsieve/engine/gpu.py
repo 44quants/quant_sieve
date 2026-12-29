@@ -1,13 +1,18 @@
 """What the GPUs are doing: who holds memory, and what a run cost.
 
-Everything comes from nvidia-smi and degrades to "unknown" without it."""
+The cards come from nvidia-smi. The processor counts the energy it used (RAPL);
+the kernel shows that to root only, until deploy/60-cpu-power.rules is
+installed. Both degrade to "unknown"."""
 
 from __future__ import annotations
 
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
+
+RAPL = Path("/sys/class/powercap")
 
 
 def _smi(query: str) -> list[list[str]]:
@@ -49,6 +54,52 @@ def cards() -> list[dict[str, Any]]:
                           "temperature.gpu,power.draw") if len(r) == 7]
 
 
+class CpuCounter:
+    """Joules the processor used since the last look; None if we may not know."""
+
+    def __init__(self) -> None:
+        self._zones: list[tuple[Path, int]] = []
+        try:
+            # one zone per socket; "intel-rapl:0:0" is a part of it
+            self._zones = [(z / "energy_uj", int((z / "max_energy_range_uj").read_text()))
+                           for z in sorted(RAPL.glob("intel-rapl:*"))
+                           if z.name.count(":") == 1 and (z / "name").read_text().startswith("package")]
+        except (OSError, ValueError):
+            pass
+        self._was = self._look()
+
+    def _look(self) -> list[int] | None:
+        try:
+            return [int(f.read_text()) for f, _ in self._zones] or None
+        except (OSError, ValueError):
+            return None
+
+    def __call__(self) -> float | None:
+        was, now = self._was, self._look()
+        self._was = now
+        if was is None or now is None:
+            return None
+        # the counter starts over every half an hour or so at full load
+        return sum(b - a if b >= a else b - a + top
+                   for a, b, (_, top) in zip(was, now, self._zones)) / 1e6
+
+
+_cpu: tuple[CpuCounter, float] | None = None        # (counter, when it was read)
+_cpu_w: float | None = None
+
+
+def cpu_watts() -> int | None:
+    """What the processor draws, between this call and the one before."""
+    global _cpu, _cpu_w
+    now = time.monotonic()
+    if _cpu is None or _cpu_w is None and now - _cpu[1] > 60:      # the rule may come later
+        _cpu, _cpu_w = (CpuCounter(), now), None
+    elif now - _cpu[1] >= 0.5:                                     # several pages may ask at once
+        j = _cpu[0]()
+        _cpu_w, _cpu = None if j is None else j / (now - _cpu[1]), (_cpu[0], now)
+    return None if _cpu_w is None else round(_cpu_w)
+
+
 def is_ollama(holder: dict[str, Any]) -> bool:
     return "ollama" in holder["name"]
 
@@ -69,7 +120,7 @@ def _mem_available_gb() -> float:
 
 
 class Telemetry(threading.Thread):
-    """Samples the GPUs and RAM while a run is going on."""
+    """Samples the GPUs, the processor and RAM while a run is going on."""
 
     def __init__(self, every_s: float = 2.0):
         super().__init__(daemon=True, name="telemetry")
@@ -79,6 +130,8 @@ class Telemetry(threading.Thread):
         self._ram_low = self._ram0
         self._vram0 = self._vram = 0.0
         self._joule = self._seconds = self._watt_peak = 0.0
+        self._cpu_joule: float | None = None        # stays None if it can't be read
+        self._cpu_seconds = 0.0
         self._clock = self._temp = 0.0
         self._n = 0
 
@@ -91,6 +144,7 @@ class Telemetry(threading.Thread):
 
     def run(self) -> None:
         last = None
+        cpu, cpu_at = CpuCounter(), time.monotonic()
         while not self._halt.is_set():
             rows = _smi("--query-gpu=memory.used,power.draw,clocks.gr,temperature.gpu")
             now = time.monotonic()
@@ -107,6 +161,11 @@ class Telemetry(threading.Thread):
                 self._n += 1
             self._ram_low = min(self._ram_low, _mem_available_gb())
             self._halt.wait(self._every)
+            joule, now = cpu(), time.monotonic()
+            if joule is not None:
+                self._cpu_joule = (self._cpu_joule or 0.0) + joule
+                self._cpu_seconds += now - cpu_at
+            cpu_at = now
 
     def stop(self) -> dict[str, Any]:
         self._halt.set()
@@ -122,4 +181,7 @@ class Telemetry(threading.Thread):
             "gpu_wh": round(self._joule / 3600, 1),
             "gpu_mhz_max": round(self._clock),
             "gpu_temp_max": round(self._temp),
-        }
+        } | ({} if self._cpu_joule is None else {
+            "cpu_watt_avg": round(self._cpu_joule / self._cpu_seconds) if self._cpu_seconds else None,
+            "cpu_wh": round(self._cpu_joule / 3600, 1),
+        })

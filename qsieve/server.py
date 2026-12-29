@@ -386,7 +386,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
                     "POST /api/models/relink {old:'<old name>', new:'<existing tag>'} — moves all runs onto the new tag",
                     "or DELETE /api/models/<old name> — deletes the orphaned results (saved to <home>/exports first unless ?export=false)",
                     "GET /api/models/<name>/notes — the model's remarks feed: free notes + human/judge case notes (each with run_id + test/case)",
-                    "GET /api/models/<name>/profile — everything about one model: latest result per case with the other models' mean on it (field_mean), speeds, thinking size, and what its runs cost (telemetry: VRAM, watts, Wh)",
+                    "GET /api/models/<name>/profile — everything about one model: latest result per case with the other models' mean on it (field_mean), speeds, thinking size, and what its runs cost (telemetry: VRAM, watts and Wh of the GPUs, and of the processor if it can be read)",
                     "POST /api/models/<name>/notes {note, run_id?} — attach a general or run-anchored note",
                     "rerun note: a human verdict carries onto a rerun when the new response is identical (tests pin temp 0 + seed); a diverged response goes back to needs_review",
                 ],
@@ -732,7 +732,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
     @app.get("/api/now")
     def now():
         """What this machine is doing: the running case, the GPUs, what ollama holds."""
-        out: dict[str, Any] = {"run": None, "gpus": gpu.cards(), "loaded": [], "ollama_version": ""}
+        out: dict[str, Any] = {"run": None, "gpus": gpu.cards(), "cpu_watts": gpu.cpu_watts(), "loaded": [], "ollama_version": ""}
         with contextlib.suppress(Exception):
             out["loaded"] = [{
                 "name": registry_name(re.sub(r"-qs\d+k:", ":", m.get("name") or "")),
