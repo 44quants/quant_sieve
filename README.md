@@ -120,6 +120,13 @@ sudo udevadm control --reload
 sudo udevadm trigger --action=change --subsystem-match=powercap
 ```
 
+Once is enough for QuantFlow, QuantFit and QuantSieve, and you must be in `wheel`
+(`id` shows it). It asks for your password to copy the file; the password isn't
+stored, and the apps never run as root. The counter is locked by default because
+precise power readings can give away secrets of other programs (CVE-2020-8694);
+members of `wheel` can become root anyway. To undo it:
+`sudo rm /etc/udev/rules.d/60-cpu-power.rules`, then reboot.
+
 It matters most for models that run partly on the processor. Without it, and in
 runs from before, energy means the graphics cards only, and the pages say "GPU".
 Compare such runs by their GPU figures. Board, memory, drives, fans and the
