@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Delete a model: from its engine, from the disk and from all results.
 
 plan() says what would go and what stays; nothing is changed. remove() does it,

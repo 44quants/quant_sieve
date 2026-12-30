@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Serving the web UI so that an upgrade can never mix old and new files.
 
 Browsers may keep a script without asking again, so after an upgrade a cached

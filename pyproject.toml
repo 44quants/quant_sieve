@@ -3,6 +3,10 @@ name = "quantsieve"
 dynamic = ["version"]
 description = "Benchmark harness for small local LLMs — Ollama & OpenCode runners, YAML-defined tests, vanilla JS web UI"
 readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Krzysztof Suchcicki" }]
+keywords = ["llm", "benchmark", "ollama", "llama.cpp", "opencode", "local-llm", "polish"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
@@ -12,6 +16,9 @@ dependencies = [
     "rich>=13.7",
     "pyyaml>=6.0",
 ]
+
+[project.urls]
+Source = "https://github.com/44quants/quant_sieve"
 
 [project.scripts]
 qsieve = "qsieve.cli:main"

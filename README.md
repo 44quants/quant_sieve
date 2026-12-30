@@ -1,10 +1,19 @@
 # QuantSieve
 
-*Sieć do przeczesywania małych lokalnych LLM-ów.* A benchmark harness for
-local LLMs, across engines and quantizations: every ollama model, and
-anything served by llama.cpp, Basalt, vLLM or another OpenAI-compatible
-server. With first-class support for Polish-language evaluation and
-agentic tasks via OpenCode.
+**Find out which local LLM is the best one for your own computer.** QuantSieve
+runs the same tests on every model you have, across engines and quantizations:
+every ollama model, and anything served by llama.cpp, Basalt, vLLM or another
+OpenAI-compatible server. It shows quality next to speed, memory and energy,
+and has tests in Polish and agentic coding tasks via OpenCode.
+
+![Models compared by test category](docs/img/compare.png)
+
+*Results from the author's own computer, December 2026.*
+
+You need Linux, Python 3.11 or newer, [uv](https://docs.astral.sh/uv/), and
+ollama or another inference server. [bubblewrap](https://github.com/containers/bubblewrap)
+is needed for the tests that run code, OpenCode for the agentic ones, and an
+NVIDIA card for the memory and energy figures.
 
 ## Goals
 
@@ -64,6 +73,7 @@ agentic tasks via OpenCode.
 ## Install
 
 ```bash
+git clone https://github.com/44quants/quant_sieve.git
 cd quant_sieve
 uv tool install .          # gives you `qsieve` on PATH
 qsieve init                # creates data dirs + default config
@@ -255,6 +265,9 @@ qsieve serve [--port 8399]
   `1`–`9` and `0` for 10–100, `Enter` to save & advance.
 - **Speedtest** — lap times over the same tests, live runs on the track,
   and replays that race several models.
+
+  ![Speedtest: lap times of several models](docs/img/speedtest.png)
+
 - **The label in the top right corner** — hover or click it for the running
   test, the graphics cards, and every Ollama model and server with its state.
 
@@ -316,8 +329,11 @@ under test is injected automatically. Grade with `verify_script`.
 | `en-logic-zibble` | english/logic | rule-following in an invented game |
 | `en-logic-syllogism` | english/logic | formal validity vs believability |
 | `en-opus-tricky` | english/tricky | "Opus 5.6 Tricky Questions": 20 short questions with a trap (logic, maths, code, physics); the right answers are recomputed in `tests/test_tricky.py` |
+| `en-logic-depth` | english/logic | multi-step deduction on an invented metro map |
+| `en-code-extract` | english/coding | writes a Python function, which is then run and checked |
 | `en-math-operators` | english/math | invented operators, seeded params |
 | `en-instr-json` | english/instruction | strict JSON format compliance |
+| `en-instr-gauntlet` | english/instruction | output rules that get stricter: word counts, forbidden letters, a fixed form |
 | `en-summarize` | english/summarization | fresh-article summary + review |
 | `pl-ortografia` | polish/ortografia | ó/u, ż/rz, łączna/rozdzielna |
 | `pl-odmiana` | polish/gramatyka | declension through cases |
@@ -346,6 +362,12 @@ cp -r benchmarks/{agentic-forge,agentic-frontier,en-logic-crucible} ~/.local/sha
 | `en-logic-crucible` | eleven simulation and search puzzles with new numbers for each seed |
 
 After changing a suite here, copy it again: runs use the copy.
+
+All suites and their graders are public, so that anyone can repeat a result.
+Several graders calculate the right answer, so they contain solutions. A model
+trained on this repository could have seen them: keep that in mind when you
+compare models released after December 2026, and don't give a model
+under test access to this folder.
 
 ### Frontier agent benchmark
 
@@ -437,3 +459,20 @@ solved case. OpenCode (agentic) runs are not watched.
 
 - HTML report export, pairwise ELO, seeded param *sweeps*, multi-turn
   test format, `pip install`/`pipx` publishing, remote Ollama hosts.
+
+## Support
+
+This is a personal project, and **support is best effort**: I read issues when I
+have time, and can't promise answers, fixes or dates. Bug reports, new tests and
+corrections to graders are welcome. Remove your token and private paths from logs
+before you post them.
+
+## License
+
+Copyright (C) 2026 Krzysztof Suchcicki. QuantSieve, including its tests and
+graders, is free software under the [GNU AGPL, version 3 or later](LICENSE): you
+may use, change and share it. If you pass on a modified version, or let others use
+one over a network, offer them its source code under the same license. It comes
+without any warranty.
+
+Part of [44quants](https://github.com/44quants).

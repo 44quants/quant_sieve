@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Everything known about one model, as a file that outlives the model.
 
 A zip with four views of the same data:

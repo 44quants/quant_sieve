@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """OpenCode headless runner for agentic tests.
 
 Each case: materialize a temp workspace (test's workspace/ + inline files),

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Run orchestrator: executes {tests x model} jobs, emits events, persists results.
 
 Runs execute in background threads (web mode) or synchronously (CLI mode) —

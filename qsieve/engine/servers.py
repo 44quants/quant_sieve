@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Inference servers with an OpenAI-compatible API: llama.cpp, Basalt, vLLM, ...
 
 Unlike ollama, such a server holds one model from its start to its end, so an

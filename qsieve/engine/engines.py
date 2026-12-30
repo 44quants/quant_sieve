@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """All model sources behind one door, and one owner for the GPUs.
 
 A model name leads to a client: a configured inference server, or ollama for

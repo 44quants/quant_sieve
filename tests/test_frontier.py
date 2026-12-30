@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Regression checks for the hidden cases, independent of Ollama and OpenCode."""
 import random
 import runpy

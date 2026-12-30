@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """LLM-as-judge: a strong model scores cases flagged `needs_review`.
 
 The judge's verdict is written through the same `score_human`/`human_note`

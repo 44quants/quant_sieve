@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Bubblewrap sandbox for everything a model under test wrote or runs.
 
 Two callers: the OpenCode agent itself, and the grader, which executes the

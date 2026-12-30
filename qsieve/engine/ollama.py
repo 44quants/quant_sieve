@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Ollama client: model listing, metadata snapshots, streaming chat with metrics."""
 
 from __future__ import annotations

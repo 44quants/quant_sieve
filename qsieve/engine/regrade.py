@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Score stored answers again with the graders the tests have now.
 
 A corrected grader would otherwise apply only to later runs and make old and

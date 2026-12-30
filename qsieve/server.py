@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """FastAPI server: REST API + SSE progress stream + static web UI.
 
 The UI is dependency-free vanilla JS served from qsieve/web/.

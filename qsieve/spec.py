@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Test specification: loading, validation and rendering of YAML test definitions.
 
 Tests are plain YAML — the filesystem is the source of truth, never the DB.

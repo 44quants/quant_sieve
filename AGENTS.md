@@ -27,8 +27,7 @@ the distilled playbook — workflows, graders, GPU etiquette.
   `qsieve validate <file>` or `POST /api/tests/validate`
 - **Data**: SQLite at `~/.local/share/quantsieve/qsieve.db` by default —
   the whole home dir relocates via `home` in config.toml / `QSIEVE_HOME`.
-  Use the API,
-  not direct writes.
+  Use the API, not direct writes.
 - **Config**: `~/.config/quantsieve/config.toml` (ollama_url, timeouts,
   `max_concurrent_runs`, `opencode_timeout_s`, `allow_unsandboxed`, and
   `[[servers]]` for models outside ollama, see README). A broken

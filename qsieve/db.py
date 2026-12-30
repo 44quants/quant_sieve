@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """SQLite storage for runs and case results.
 
 Schema is versioned via PRAGMA user_version. Final score convention:

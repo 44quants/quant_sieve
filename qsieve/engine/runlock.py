@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Cross-process exclusive lock for benchmark runs (VRAM safety).
 
 The in-process semaphore only guards threads inside one process — a second

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """The answers of en-opus-tricky, worked out again by brute force. A wrong
 answer key would punish exactly the models that got it right."""
 import contextlib

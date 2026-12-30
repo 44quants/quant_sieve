@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Krzysztof Suchcicki
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """What the GPUs are doing: who holds memory, and what a run cost.
 
 The cards come from nvidia-smi. The processor counts the energy it used (RAPL);
