@@ -27,8 +27,8 @@ qsieve run -t agentic-forge -m qwen4:35b-a3b-q4_K_M -c vm-opt  # one case only
 qsieve status [-w 5]     # live: resident VRAM models, running case, queue
 qsieve leaderboard [--tests] ; qsieve results -r <run_id> [-v]
 # or API (returns immediately, queued):
-curl -H "$H" -X POST :8399/api/launch --json '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
-curl -H "$H" :8399/api/runs/<id>          # poll until "active": false
+curl -H "$H" -X POST localhost:8399/api/launch --json '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
+curl -H "$H" localhost:8399/api/runs/<id>          # poll until "active": false
 ```
 
 ### Author a test
@@ -61,10 +61,10 @@ prefix.
 ### Manage models
 
 ```bash
-curl -H "$H" :8399/api/models
-curl -H "$H" -X POST :8399/api/models/pull --json '{"name":"qwen3.8:27b"}'
-curl -H "$H" :8399/api/models/<name>/removal      # what a delete would remove
-curl -H "$H" -X DELETE :8399/api/models/<name>    # model AND results, for good; only when the
+curl -H "$H" localhost:8399/api/models
+curl -H "$H" -X POST localhost:8399/api/models/pull --json '{"name":"qwen3.8:27b"}'
+curl -H "$H" localhost:8399/api/models/<name>/removal      # what a delete would remove
+curl -H "$H" -X DELETE localhost:8399/api/models/<name>    # model AND results, for good; only when the
                                                   # user asks. Saves an export first (?export=false: not)
 ```
 

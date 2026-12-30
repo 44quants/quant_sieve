@@ -52,11 +52,11 @@ uv run qsieve run -t 'pl-*' -t en-logic-syllogism -m qwen3.8:27b
 uv run qsieve run -t agentic-forge -m qwen4:35b-a3b-q4_K_M -c vm-opt
 
 # API — returns immediately; runs queue, one GPU job at a time
-curl -H "$H" -X POST :8399/api/launch --json '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
+curl -H "$H" -X POST localhost:8399/api/launch --json '{"tests":["en-logic-syllogism"],"models":["qwen3.8:27b"],"options":{"seed":42}}'
 # subset of cases: options.cases = {test_id: [case_id, ...]}
-curl -H "$H" -X POST :8399/api/launch --json '{"tests":["agentic-forge"],"models":["qwen4:35b-a3b-q4_K_M"],"options":{"cases":{"agentic-forge":["vm-opt"]}}}'
-curl -H "$H" :8399/api/runs/<run_id>          # poll until "active": false
-curl -H "$H" :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
+curl -H "$H" -X POST localhost:8399/api/launch --json '{"tests":["agentic-forge"],"models":["qwen4:35b-a3b-q4_K_M"],"options":{"cases":{"agentic-forge":["vm-opt"]}}}'
+curl -H "$H" localhost:8399/api/runs/<run_id>          # poll until "active": false
+curl -H "$H" localhost:8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 ```
 
 ### Inspect results
@@ -65,7 +65,7 @@ curl -H "$H" :8399/api/runs/<run_id> | jq .cases   # per-case scores/metrics
 uv run qsieve status [-w 5]                # live view: resident models, running case, queue
 uv run qsieve leaderboard [--tests]        # groups, or every test
 uv run qsieve results -r <run_id> [-v]     # per-case scores + responses
-curl -H "$H" :8399/api/leaderboard
+curl -H "$H" localhost:8399/api/leaderboard
 ```
 
 **Human verdicts carry across reruns**: tests pin `temperature:0.0 +
@@ -77,8 +77,8 @@ re-review. A diverged response lands in `needs_review` as before.
 **Model notes** — free remarks + the gathered review feed per model:
 
 ```bash
-curl -H "$H" :8399/api/models/<name>/notes
-curl -H "$H" -X POST :8399/api/models/<name>/notes --json '{"note":"...", "run_id":"<optional>"}'
+curl -H "$H" localhost:8399/api/models/<name>/notes
+curl -H "$H" -X POST localhost:8399/api/models/<name>/notes --json '{"note":"...", "run_id":"<optional>"}'
 ```
 
 ### Judge cases needing review
@@ -97,12 +97,12 @@ uv run qsieve judge -m <model> --result 12 --result 13      # specific cases
 uv run qsieve regrade [-t <test>] [--write]      # grader corrected → rescore stored answers (no model runs, verdicts kept)
 
 # API — background job, sequential
-curl -H "$H" -X POST :8399/api/review/judge --json '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
-curl -H "$H" :8399/api/review/judge            # poll {running,done,total,judged,errors,aborted}
-curl -H "$H" -X POST :8399/api/review/judge/abort   # cancel a running judge job
-curl -H "$H" :8399/api/review/count            # {n}, cheap
-curl -H "$H" :8399/api/review                  # the queue (rubric+reference attached)
-curl -H "$H" -X POST :8399/api/review --json '{"result_id":12,"score":85,"note":"ok"}'
+curl -H "$H" -X POST localhost:8399/api/review/judge --json '{"model":"qwen4-256k:35b-a3b-q4_K_M"}'
+curl -H "$H" localhost:8399/api/review/judge            # poll {running,done,total,judged,errors,aborted}
+curl -H "$H" -X POST localhost:8399/api/review/judge/abort   # cancel a running judge job
+curl -H "$H" localhost:8399/api/review/count            # {n}, cheap
+curl -H "$H" localhost:8399/api/review                  # the queue (rubric+reference attached)
+curl -H "$H" -X POST localhost:8399/api/review --json '{"result_id":12,"score":85,"note":"ok"}'
 ```
 
 ### Manage models
@@ -115,18 +115,18 @@ A model is an ollama tag or the `name` of a `[[servers]]` entry; both go into
 ```bash
 uv run qsieve servers                    # configured servers + state
 uv run qsieve servers 127.0.0.1:8080     # prints a [[servers]] entry for what runs there
-curl -H "$H" :8399/api/models/<name>/profile   # all about one model: cases vs the others, speeds, cost
-curl -H "$H" :8399/api/models            # + shared_with (blob sharing) + 'missing' (results
+curl -H "$H" localhost:8399/api/models/<name>/profile   # all about one model: cases vs the others, speeds, cost
+curl -H "$H" localhost:8399/api/models            # + shared_with (blob sharing) + 'missing' (results
                                        #   under names no longer in ollama — renamed/deleted)
-curl -H "$H" -X POST :8399/api/models/pull --json '{"name":"qwen3.8:27b"}'
-curl -H "$H" :8399/api/models/<name>/removal   # what a delete would remove and what stays
-curl -H "$H" -OJ :8399/api/models/<name>/export  # all its results: report.md, answers.md, results.csv, results.json
-curl -H "$H" -X DELETE ":8399/api/models/<name>?export=true&files=true"
+curl -H "$H" -X POST localhost:8399/api/models/pull --json '{"name":"qwen3.8:27b"}'
+curl -H "$H" localhost:8399/api/models/<name>/removal   # what a delete would remove and what stays
+curl -H "$H" -OJ localhost:8399/api/models/<name>/export  # all its results: report.md, answers.md, results.csv, results.json
+curl -H "$H" -X DELETE "localhost:8399/api/models/<name>?export=true&files=true"
                                        # for good: ollama tags or the [[servers]] entry + model
                                        # files, and all results. Only when the user asks for it.
                                        # export=true (default) saves the zip to <home>/exports
                                        # (CLI: qsieve export / qsieve delete <name>)
-curl -H "$H" -X POST :8399/api/models/relink --json '{"old":"<old name>","new":"<existing tag>"}'
+curl -H "$H" -X POST localhost:8399/api/models/relink --json '{"old":"<old name>","new":"<existing tag>"}'
                                        # model renamed in ollama → move its history
                                        # onto the new tag (CLI: qsieve relink old new)
 ```
