@@ -477,4 +477,4 @@ may use, change and share it. If you pass on a modified version, or let others u
 one over a network, offer them its source code under the same license. It comes
 without any warranty.
 
-Part of [44quants](https://github.com/44quants).
+Part of [44quants](https://44quants.com).
